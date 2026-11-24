@@ -22,6 +22,7 @@
  */
 
 #include "http_client.hpp"
+#include "../study_trace.hpp"
 
 #include "iqm_qdmi/constants.h"
 
@@ -278,6 +279,7 @@ cpr::Response Perform_with_retries(const cpr::Url &url,
         LOG_DEBUG("Request to URL '" + url.str() + "' is holding back for " +
                   std::to_string(wait) +
                   " second(s) to let the rate-limit window replenish");
+        iqm_study_trace::Span delay_trace{"http_rate_limit_sleep"};
         hooks.sleep(wait);
       } else {
         LOG_DEBUG("Request to URL '" + url.str() +
@@ -298,7 +300,9 @@ cpr::Response Perform_with_retries(const cpr::Url &url,
       return response;
     }
 
+    iqm_study_trace::Span attempt_trace{"http_attempt"};
     auto http_response = perform_attempt(remaining);
+    attempt_trace.finish(http_response.status_code);
 
     if (http_response.error) {
       return http_response;
@@ -328,6 +332,7 @@ cpr::Response Perform_with_retries(const cpr::Url &url,
               " second(s) from the Retry-After header (attempt " +
               std::to_string(attempt + 1) + "/" +
               std::to_string(RATE_LIMIT_RETRY_COUNT) + ")");
+    iqm_study_trace::Span delay_trace{"http_retry_sleep"};
     hooks.sleep(delay_seconds);
   }
 
@@ -532,6 +537,7 @@ cpr::Response Get(const cpr::Url &url,
                   const cpr::ConnectionPool &connection_pool,
                   const std::chrono::milliseconds timeout,
                   Rate_limit_budget *rate_limit) {
+  iqm_study_trace::Span trace{"http_get"};
   LOG_INFO("Performing GET request to " + url.str());
   const auto &hooks = internal::Get_hooks();
   return internal::Perform_with_retries(
@@ -544,6 +550,7 @@ cpr::Response
 Post(const cpr::Url &url, const std::optional<cpr::Bearer> &bearer_token,
      const cpr::ConnectionPool &connection_pool, const std::string_view data,
      const std::chrono::milliseconds timeout, Rate_limit_budget *rate_limit) {
+  iqm_study_trace::Span trace{"http_post"};
   LOG_INFO("Performing POST request to " + url.str());
   if (!data.empty()) {
     LOG_DEBUG(std::string{"POST data: "}.append(data));

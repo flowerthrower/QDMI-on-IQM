@@ -30,6 +30,7 @@
 #include "iqm_api_config.hpp"
 #include "iqm_auth.hpp"
 #include "logging.hpp"
+#include "study_trace.hpp"
 
 #include "cpr/connection_pool.h"
 #include "cpr/response.h"
@@ -294,6 +295,7 @@ int IQM_QDMI_device_initialize() { return QDMI_SUCCESS; }
 int IQM_QDMI_device_finalize() { return QDMI_SUCCESS; }
 
 int IQM_QDMI_device_session_alloc(IQM_QDMI_Device_Session *session) {
+  iqm_study_trace::Span trace{"session_alloc"};
   if (session == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
@@ -347,6 +349,7 @@ void Apply_environment_session_defaults(IQM_QDMI_Device_Session session) {
 }
 
 int Process_static_quantum_architecture(IQM_QDMI_Device_Session session) {
+  iqm_study_trace::Span trace{"fetch_static_architecture", session};
   LOG_INFO("Processing static quantum architecture");
 
   const auto qc_list_url =
@@ -542,6 +545,7 @@ bool Loci_are_describable(
 }
 
 int Process_calibrated_gates(IQM_QDMI_Device_Session session) {
+  iqm_study_trace::Span trace{"fetch_calibrated_gates", session};
   LOG_INFO("Processing calibrated gates");
   const auto bearer_token = session->token_manager_->get_bearer_token();
   const auto dyn_arch_url = session->api_config_->url(
@@ -678,6 +682,7 @@ bool Gate_has_arity(
 }
 
 int Process_calibration_metrics(IQM_QDMI_Device_Session session) {
+  iqm_study_trace::Span trace{"fetch_calibration_metrics", session};
   LOG_INFO(
       "Processing calibration set quality metrics for calibration set ID: " +
       session->calibration_set_id_);
@@ -847,6 +852,7 @@ int Initialize_device_session(IQM_QDMI_Device_Session session) {
 } // namespace
 
 int IQM_QDMI_device_session_init(IQM_QDMI_Device_Session session) try {
+  iqm_study_trace::Span trace{"session_init", session};
   if (session == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
@@ -883,6 +889,7 @@ int IQM_QDMI_device_session_init(IQM_QDMI_Device_Session session) try {
 }
 
 void IQM_QDMI_device_session_free(IQM_QDMI_Device_Session session) {
+  iqm_study_trace::Span trace{"session_free", session};
   if (session == nullptr) {
     return;
   }
@@ -894,6 +901,7 @@ int IQM_QDMI_device_session_set_parameter(IQM_QDMI_Device_Session session,
                                           QDMI_Device_Session_Parameter param,
                                           const size_t size,
                                           const void *value) {
+  iqm_study_trace::Span trace{"session_set_parameter", session};
   if (session == nullptr || (value != nullptr && size == 0) ||
       QDMI_IS_INVALID_ENUM_VALUE(param, QDMI_DEVICE_SESSION_PARAMETER)) {
     return QDMI_ERROR_INVALIDARGUMENT;
@@ -974,6 +982,7 @@ int IQM_QDMI_device_session_set_parameter(IQM_QDMI_Device_Session session,
 
 int IQM_QDMI_device_session_create_device_job(IQM_QDMI_Device_Session session,
                                               IQM_QDMI_Device_Job *job) {
+  iqm_study_trace::Span trace{"session_create_device_job", session};
   if (session == nullptr || job == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
@@ -1166,6 +1175,7 @@ int IQM_QDMI_device_session_retrieve_device_job_by_id(
 }
 
 void IQM_QDMI_device_job_free(IQM_QDMI_Device_Job job) {
+  iqm_study_trace::Span trace{"job_free", nullptr, job};
   LOG_INFO("Freeing device job");
   delete job;
 }
@@ -1201,6 +1211,7 @@ int Set_run_request_options(IQM_QDMI_Device_Job job, const size_t size,
 int IQM_QDMI_device_job_set_parameter(IQM_QDMI_Device_Job job,
                                       const QDMI_Device_Job_Parameter param,
                                       const size_t size, const void *value) {
+  iqm_study_trace::Span trace{"job_set_parameter", nullptr, job};
   if (job == nullptr || (value != nullptr && size == 0) ||
       QDMI_IS_INVALID_ENUM_VALUE(param, QDMI_DEVICE_JOB_PARAMETER)) {
     return QDMI_ERROR_INVALIDARGUMENT;
@@ -1236,6 +1247,7 @@ int IQM_QDMI_device_job_set_programs(IQM_QDMI_Device_Job job,
                                      const QDMI_Program_Format format,
                                      const size_t count, const size_t *sizes,
                                      const void *const *programs) try {
+  iqm_study_trace::Span trace{"job_set_programs", nullptr, job};
   if (job == nullptr || count == 0 ||
       (programs != nullptr && sizes == nullptr)) {
     return QDMI_ERROR_INVALIDARGUMENT;
@@ -1281,6 +1293,7 @@ int IQM_QDMI_device_job_get_program(IQM_QDMI_Device_Job job,
                                     const size_t program_index,
                                     const size_t size, void *data,
                                     size_t *size_ret) {
+  iqm_study_trace::Span trace{"job_get_program", nullptr, job};
   if (job == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
@@ -1325,6 +1338,7 @@ int IQM_QDMI_device_job_query_property(IQM_QDMI_Device_Job job,
                                        QDMI_Device_Job_Property prop,
                                        const size_t size, void *value,
                                        size_t *size_ret) {
+  iqm_study_trace::Span trace{"job_query_property", nullptr, job};
   if (job == nullptr || (value != nullptr && size == 0) ||
       QDMI_IS_INVALID_ENUM_VALUE(prop, QDMI_DEVICE_JOB_PROPERTY)) {
     return QDMI_ERROR_INVALIDARGUMENT;
@@ -1387,6 +1401,7 @@ std::string_view Program_contents(const std::string &stored_program) {
 
 int IQM_QDMI_device_job_submit_circuit(IQM_QDMI_Device_Job job) {
   LOG_INFO("Submitting circuit job");
+  iqm_study_trace::Span payload_trace{"serialize_request", job->session_, job};
   auto json_program = job->run_request_options_;
   json_program["circuits"] = nlohmann::json::array();
   for (size_t i = 0; i < job->programs_.size(); ++i) {
@@ -1408,6 +1423,7 @@ int IQM_QDMI_device_job_submit_circuit(IQM_QDMI_Device_Job job) {
       job->session_->api_config_->url(iqm::API_ENDPOINT::SUBMIT_CIRCUIT_JOB,
                                       *job->session_->quantum_computer_alias_);
   const auto payload = json_program.dump();
+  payload_trace.finish(static_cast<long long>(payload.size()));
   const auto token = job->session_->token_manager_->get_bearer_token();
   // A failed response can still represent an accepted remote job.
   job->status_ = QDMI_JOB_STATUS_FAILED;
@@ -1428,6 +1444,7 @@ int IQM_QDMI_device_job_submit_circuit(IQM_QDMI_Device_Job job) {
   }
 
   job->job_id_ = job_submission_json_response.at("id").get<std::string>();
+  iqm_study_trace::accepted(job->session_, job, job->job_id_);
   job->status_ = QDMI_JOB_STATUS_SUBMITTED;
 
   // Log queue position if available
@@ -1509,6 +1526,7 @@ int IQM_QDMI_device_job_submit_calibration(IQM_QDMI_Device_Job job) try {
 }
 
 int IQM_QDMI_device_job_submit(IQM_QDMI_Device_Job job) try {
+  iqm_study_trace::Span trace{"job_submit", nullptr, job};
   if (job == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
@@ -1618,6 +1636,7 @@ int IQM_QDMI_device_job_cancel(IQM_QDMI_Device_Job job) try {
 
 int IQM_QDMI_device_job_check(IQM_QDMI_Device_Job job,
                               QDMI_Job_Status *status) try {
+  iqm_study_trace::Span trace{"job_check", nullptr, job};
   if (job == nullptr || status == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
@@ -1694,6 +1713,7 @@ bool IQM_QDMI_device_job_done(IQM_QDMI_Device_Job job) {
 // All network access happens inside IQM_QDMI_device_job_check, which contains
 // its own exceptions, so no additional guard is needed here.
 int IQM_QDMI_device_job_wait(IQM_QDMI_Device_Job job, const size_t timeout) {
+  iqm_study_trace::Span trace{"job_wait", nullptr, job};
   if (job == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
   }
@@ -1718,7 +1738,10 @@ int IQM_QDMI_device_job_wait(IQM_QDMI_Device_Job job, const size_t timeout) {
                  std::to_string(status));
         return QDMI_SUCCESS;
       }
-      std::this_thread::sleep_for(std::chrono::seconds(sleep_duration));
+      {
+        iqm_study_trace::Span sleep_trace{"poll_sleep", job->session_, job};
+        std::this_thread::sleep_for(std::chrono::seconds(sleep_duration));
+      }
       // Exponential backoff: double the sleep duration, but cap it
       sleep_duration = (std::min)(sleep_duration * 2, max_sleep_duration);
     }
@@ -1735,7 +1758,10 @@ int IQM_QDMI_device_job_wait(IQM_QDMI_Device_Job job, const size_t timeout) {
                std::to_string(status));
       return QDMI_SUCCESS;
     }
-    std::this_thread::sleep_for(std::chrono::seconds(sleep_duration));
+    {
+      iqm_study_trace::Span sleep_trace{"poll_sleep", job->session_, job};
+      std::this_thread::sleep_for(std::chrono::seconds(sleep_duration));
+    }
     // Exponential backoff: double the sleep duration, but cap it
     sleep_duration = (std::min)(sleep_duration * 2, max_sleep_duration);
   }
@@ -1761,6 +1787,7 @@ int IQM_QDMI_device_job_get_results_hist(IQM_QDMI_Device_Job job,
         status != QDMI_SUCCESS) {
       return status;
     }
+    iqm_study_trace::Span decode_trace{"decode_result_artifact", job->session_, job};
     const auto artifact = nlohmann::json::parse(response.text);
     if (!artifact.is_array() || artifact.size() != job->results_.size()) {
       return QDMI_ERROR_FATAL;
@@ -1948,6 +1975,7 @@ int IQM_QDMI_device_job_get_results_shots(IQM_QDMI_Device_Job job,
         status != QDMI_SUCCESS) {
       return status;
     }
+    iqm_study_trace::Span decode_trace{"decode_result_artifact", job->session_, job};
     const auto artifact = nlohmann::json::parse(response.text);
     if (!artifact.is_array() ||
         (!artifact.empty() && artifact.size() != job->results_.size())) {
@@ -2067,6 +2095,7 @@ int IQM_QDMI_device_job_get_results(IQM_QDMI_Device_Job job,
                                     const size_t program_index,
                                     QDMI_Job_Result result, const size_t size,
                                     void *data, size_t *size_ret) try {
+  iqm_study_trace::Span trace{"job_get_results", nullptr, job};
   if (job == nullptr || (data != nullptr && size == 0) ||
       QDMI_IS_INVALID_ENUM_VALUE(result, QDMI_JOB_RESULT)) {
     return QDMI_ERROR_INVALIDARGUMENT;
@@ -2273,6 +2302,7 @@ QDMI_Device_Status Get_device_status(IQM_QDMI_Device_Session session) {
 int IQM_QDMI_device_session_query_device_property(
     IQM_QDMI_Device_Session session, const QDMI_Device_Property prop,
     const size_t size, void *value, size_t *size_ret) try {
+  iqm_study_trace::Span trace{"session_query_device_property", session};
   if (session == nullptr || (value != nullptr && size == 0) ||
       QDMI_IS_INVALID_ENUM_VALUE(prop, QDMI_DEVICE_PROPERTY)) {
     return QDMI_ERROR_INVALIDARGUMENT;
