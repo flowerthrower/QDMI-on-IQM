@@ -1407,7 +1407,10 @@ int IQM_QDMI_device_job_submit_circuit(IQM_QDMI_Device_Job job) {
   for (size_t i = 0; i < job->programs_.size(); ++i) {
     const auto program = Program_contents(job->programs_[i]);
     if (job->program_format_ == QDMI_PROGRAM_FORMAT_IQMJSON) {
+      iqm_study_trace::Span parse_trace{"parse_input_circuit", job->session_,
+                                        job, static_cast<std::ptrdiff_t>(i)};
       auto circuit = nlohmann::json::parse(program.begin(), program.end());
+      parse_trace.finish();
       if (!Set_output_layout(job->results_[i], circuit)) {
         return QDMI_ERROR_INVALIDARGUMENT;
       }

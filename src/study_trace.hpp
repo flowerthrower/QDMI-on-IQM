@@ -2,6 +2,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -31,10 +32,11 @@ inline auto handle(const void* pointer) noexcept -> unsigned long long {
 
 class Span {
 public:
-  explicit Span(const char* event, const void* session = nullptr,
-                const void* job = nullptr) noexcept
+  explicit Span(const char *event, const void *session = nullptr,
+                const void *job = nullptr, std::ptrdiff_t programIndex = -1) noexcept
       : output_(stream()), event_(event), session_(handle(session)),
-        job_(handle(job)), start_(output_ != nullptr ? now() : 0) {}
+        job_(handle(job)), programIndex_(programIndex),
+        start_(output_ != nullptr ? now() : 0) {}
   Span(const Span&) = delete;
   auto operator=(const Span&) -> Span& = delete;
   ~Span() { finish(); }
@@ -44,9 +46,11 @@ public:
       const auto end = now();
       std::fprintf(output_,
                    "{\"event\":\"%s\",\"start_ns\":%lld,\"end_ns\":%lld,"
-                   "\"thread\":%zu,\"session\":%llu,\"job\":%llu,\"value\":%lld}\n",
-                   event_, start_, end, std::hash<std::thread::id>{}(std::this_thread::get_id()),
-                   session_, job_, value);
+                   "\"thread\":%zu,\"session\":%llu,\"job\":%llu,"
+                   "\"program_index\":%td,\"value\":%lld}\n",
+                   event_, start_, end,
+                   std::hash<std::thread::id>{}(std::this_thread::get_id()),
+                   session_, job_, programIndex_, value);
       output_ = nullptr;
     }
   }
@@ -56,6 +60,7 @@ private:
   const char* event_;
   unsigned long long session_;
   unsigned long long job_;
+  std::ptrdiff_t programIndex_;
   long long start_;
 };
 
