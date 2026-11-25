@@ -113,7 +113,10 @@ cpr::Response Default_get(const cpr::Url &url,
   cpr::Session session;
   Apply_common_options(session, url, bearer_token, connection_pool, headers,
                        timeout);
-  return session.Get();
+  iqm_study_trace::Span trace{"cpr::Session::Get"};
+  auto response = session.Get();
+  trace.finish(response.status_code);
+  return response;
 }
 
 cpr::Response Default_post(const cpr::Url &url,
@@ -127,7 +130,10 @@ cpr::Response Default_post(const cpr::Url &url,
                        timeout);
   // The caller owns the body until this synchronous request returns.
   session.SetBodyView(cpr::BodyView{body});
-  return session.Post();
+  iqm_study_trace::Span trace{"cpr::Session::Post"};
+  auto response = session.Post();
+  trace.finish(response.status_code);
+  return response;
 }
 
 void Default_sleep(const int seconds) {
@@ -261,6 +267,7 @@ cpr::Response Perform_with_retries(const cpr::Url &url,
                                    const std::chrono::milliseconds timeout,
                                    Rate_limit_budget *budget,
                                    Perform_attempt perform_attempt) {
+  iqm_study_trace::Span trace{"iqm::http::internal::Perform_with_retries"};
   const auto &hooks = Get_hooks();
   const auto start = hooks.now();
   const auto remaining_timeout = [&] {

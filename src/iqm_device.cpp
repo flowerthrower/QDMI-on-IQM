@@ -1400,6 +1400,8 @@ std::string_view Program_contents(const std::string &stored_program) {
 }
 
 int IQM_QDMI_device_job_submit_circuit(IQM_QDMI_Device_Job job) {
+  iqm_study_trace::Span trace{"IQM_QDMI_device_job_submit_circuit",
+                              job->session_, job};
   LOG_INFO("Submitting circuit job");
   iqm_study_trace::Span payload_trace{"serialize_request", job->session_, job};
   auto json_program = job->run_request_options_;
@@ -1777,6 +1779,8 @@ int IQM_QDMI_device_job_get_results_hist(IQM_QDMI_Device_Job job,
                                          const QDMI_Job_Result result,
                                          const size_t size, void *data,
                                          size_t *size_ret) {
+  iqm_study_trace::Span trace{"IQM_QDMI_device_job_get_results_hist",
+                              job->session_, job};
   auto &program_result = job->results_.at(program_index);
   if (!program_result.measurement_keys.has_value()) {
     const auto response = iqm::http::Get(
