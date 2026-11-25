@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 #pragma once
 
+#include "nlohmann/json.hpp"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -9,6 +11,7 @@
 #include <functional>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace iqm_study_trace {
 
@@ -28,6 +31,34 @@ inline auto now() noexcept -> long long {
 
 inline auto handle(const void* pointer) noexcept -> unsigned long long {
   return reinterpret_cast<std::uintptr_t>(pointer);
+}
+
+inline auto providerTiming(std::string_view remoteId,
+                           const nlohmann::json &response) -> nlohmann::json {
+  nlohmann::json record{{"event", "provider_timing"},
+                        {"start_ns", now()},
+                        {"remote_id", remoteId},
+                        {"status", response.at("status")},
+                        {"timeline", nlohmann::json::array()}};
+  const auto entries = response.find("timeline");
+  if (entries != response.end() && entries->is_array()) {
+    auto &timeline = record.at("timeline");
+    for (const auto &entry : *entries) {
+      const auto status = entry.find("status");
+      const auto timestamp = entry.find("timestamp");
+      if (status == entry.end() || !status->is_string() ||
+          timestamp == entry.end() || !timestamp->is_string()) {
+        continue;
+      }
+      nlohmann::json event{{"status", *status}, {"timestamp", *timestamp}};
+      if (const auto source = entry.find("source");
+          source != entry.end() && source->is_string()) {
+        event["source"] = *source;
+      }
+      timeline.push_back(std::move(event));
+    }
+  }
+  return record;
 }
 
 class Span {

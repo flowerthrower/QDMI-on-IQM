@@ -43,6 +43,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -295,7 +296,10 @@ int IQM_QDMI_device_initialize() {
   return QDMI_SUCCESS;
 }
 
-int IQM_QDMI_device_finalize() { return QDMI_SUCCESS; }
+int IQM_QDMI_device_finalize() {
+  iqm_study_trace::Span trace{"device_finalize"};
+  return QDMI_SUCCESS;
+}
 
 int IQM_QDMI_device_session_alloc(IQM_QDMI_Device_Session *session) {
   iqm_study_trace::Span trace{"session_alloc"};
@@ -1048,6 +1052,13 @@ int Set_job_status(IQM_QDMI_Device_Job job, const nlohmann::json &response) {
   } else {
     LOG_ERROR("Unknown job status: " + native_status);
     return QDMI_ERROR_FATAL;
+  }
+  if (auto *output = iqm_study_trace::stream();
+      output != nullptr && (job->status_ == QDMI_JOB_STATUS_DONE ||
+                            job->status_ == QDMI_JOB_STATUS_FAILED ||
+                            job->status_ == QDMI_JOB_STATUS_CANCELED)) {
+    const auto record = iqm_study_trace::providerTiming(job->job_id_, response);
+    std::fprintf(output, "%s\n", record.dump().c_str());
   }
   return QDMI_SUCCESS;
 }

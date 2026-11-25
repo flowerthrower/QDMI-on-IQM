@@ -20,6 +20,7 @@
 #include "iqm_qdmi/calibration.h"
 #include "iqm_qdmi/device.h"
 
+#include "../../src/study_trace.hpp"
 #include "http_client.hpp"
 #include "http_stub.hpp"
 #include "iqm_auth.hpp"
@@ -53,6 +54,25 @@
 #endif
 
 namespace {
+
+TEST(ProviderTimingTest, PreservesReportedTimeline) {
+  const auto response = nlohmann::json::parse(R"({
+    "status":"completed","timeline":[
+      {"source":"scheduler","status":"queued","timestamp":"2026-01-01T10:00:00.123456+02:00","extra":1},
+      {"status":"queued","timestamp":"2026-01-01T08:00:01Z"},
+      {"status":"queued","timestamp":null}
+    ]})");
+  const auto record = iqm_study_trace::providerTiming("test-id", response);
+  EXPECT_EQ(record.at("remote_id"), "test-id");
+  EXPECT_EQ(record.at("status"), "completed");
+  EXPECT_EQ(record.at("timeline"), nlohmann::json::parse(R"([
+    {"source":"scheduler","status":"queued","timestamp":"2026-01-01T10:00:00.123456+02:00"},
+    {"status":"queued","timestamp":"2026-01-01T08:00:01Z"}
+  ])"));
+  EXPECT_TRUE(iqm_study_trace::providerTiming("test-id", {{"status", "failed"}})
+                  .at("timeline")
+                  .empty());
+}
 
 int Set_program(IQM_QDMI_Device_Job job, const size_t size,
                 const void *program) {
