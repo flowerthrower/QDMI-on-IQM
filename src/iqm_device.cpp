@@ -290,7 +290,10 @@ struct IQM_QDMI_Operation_impl_d {
 
 // NOLINTEND(bugprone-macro-parentheses)
 
-int IQM_QDMI_device_initialize() { return QDMI_SUCCESS; }
+int IQM_QDMI_device_initialize() {
+  iqm_study_trace::Span trace{"device_initialize"};
+  return QDMI_SUCCESS;
+}
 
 int IQM_QDMI_device_finalize() { return QDMI_SUCCESS; }
 
@@ -2379,6 +2382,7 @@ int IQM_QDMI_device_session_query_site_property(IQM_QDMI_Device_Session session,
                                                 const QDMI_Site_Property prop,
                                                 const size_t size, void *value,
                                                 size_t *size_ret) {
+  iqm_study_trace::Span trace{"session_query_site_property", session};
   if (session == nullptr || site == nullptr ||
       (value != nullptr && size == 0) ||
       QDMI_IS_INVALID_ENUM_VALUE(prop, QDMI_SITE_PROPERTY)) {
@@ -2404,6 +2408,7 @@ int IQM_QDMI_device_session_query_operation_property(
     const size_t num_sites, const IQM_QDMI_Site *sites, const size_t num_params,
     const double *params, const QDMI_Operation_Property prop, const size_t size,
     void *value, size_t *size_ret) {
+  iqm_study_trace::Span trace{"session_query_operation_property", session};
   if (session == nullptr || operation == nullptr ||
       (sites != nullptr && num_sites == 0) ||
       (params != nullptr && num_params == 0) ||
