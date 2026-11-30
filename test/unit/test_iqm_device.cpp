@@ -40,6 +40,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <new>
 #include <optional>
@@ -98,6 +100,42 @@ int Unset_env_var_raw(const char *key) {
   return unsetenv(key);
 #endif
 }
+
+#if GTEST_HAS_DEATH_TEST
+TEST(StudyTraceDeathTest, RecordsQueryArgumentsWithoutSerializingBuffers) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  ASSERT_EXIT(
+      {
+        const auto path =
+            std::filesystem::temp_directory_path() /
+            ("iqm-arguments-" + std::to_string(iqm_study_trace::now()));
+        Set_env_var_raw("QDMI_STUDY_TRACE", path.string().c_str());
+        const char token[] = "example-private-token";
+        IQM_QDMI_device_session_set_parameter(
+            nullptr, QDMI_DEVICE_SESSION_PARAMETER_TOKEN, sizeof(token), token);
+        IQM_QDMI_device_session_query_device_property(
+            nullptr, QDMI_DEVICE_PROPERTY_NAME, 0, nullptr, nullptr);
+        std::fclose(iqm_study_trace::stream());
+        std::ifstream input(path);
+        nlohmann::json setter;
+        nlohmann::json query;
+        input >> setter >> query;
+        input.close();
+        std::filesystem::remove(path);
+        EXPECT_EQ(
+            setter.at("arguments"),
+            (nlohmann::json{{"param", QDMI_DEVICE_SESSION_PARAMETER_TOKEN},
+                            {"size", sizeof(token)}}));
+        EXPECT_EQ(query.at("arguments"),
+                  (nlohmann::json{{"prop", QDMI_DEVICE_PROPERTY_NAME},
+                                  {"size", 0},
+                                  {"sizeOnly", 1}}));
+        EXPECT_EQ(setter.dump().find(token), std::string::npos);
+        std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+#endif
 
 class ScopedEnvVar {
 public:

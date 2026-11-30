@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <initializer_list>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -61,12 +62,40 @@ inline auto providerTiming(std::string_view remoteId,
   return record;
 }
 
+struct Arguments {
+  char json[256];
+
+  Arguments(std::initializer_list<std::pair<const char *, unsigned long long>>
+                fields) noexcept {
+    json[0] = '\0';
+    if (stream() == nullptr) {
+      return;
+    }
+    std::size_t used = 0;
+    for (const auto &[name, value] : fields) {
+      const auto n =
+          std::snprintf(json + used, sizeof(json) - used, "%s\"%s\":%llu",
+                        used == 0 ? ",\"arguments\":{" : ",", name, value);
+      if (n < 0 || static_cast<std::size_t>(n) >= sizeof(json) - used - 1) {
+        json[0] = '\0';
+        return;
+      }
+      used += static_cast<std::size_t>(n);
+    }
+    if (used != 0) {
+      json[used++] = '}';
+      json[used] = '\0';
+    }
+  }
+};
+
 class Span {
 public:
   explicit Span(const char *event, const void *session = nullptr,
-                const void *job = nullptr, std::ptrdiff_t programIndex = -1) noexcept
+                const void *job = nullptr, std::ptrdiff_t programIndex = -1,
+                const char *arguments = "") noexcept
       : output_(stream()), event_(event), session_(handle(session)),
-        job_(handle(job)), programIndex_(programIndex),
+        job_(handle(job)), programIndex_(programIndex), arguments_(arguments),
         start_(output_ != nullptr ? now() : 0) {}
   Span(const Span&) = delete;
   auto operator=(const Span&) -> Span& = delete;
@@ -78,10 +107,10 @@ public:
       std::fprintf(output_,
                    "{\"event\":\"%s\",\"start_ns\":%lld,\"end_ns\":%lld,"
                    "\"thread\":%zu,\"session\":%llu,\"job\":%llu,"
-                   "\"program_index\":%td,\"value\":%lld}\n",
+                   "\"program_index\":%td,\"value\":%lld%s}\n",
                    event_, start_, end,
                    std::hash<std::thread::id>{}(std::this_thread::get_id()),
-                   session_, job_, programIndex_, value);
+                   session_, job_, programIndex_, value, arguments_);
       output_ = nullptr;
     }
   }
@@ -92,6 +121,7 @@ private:
   unsigned long long session_;
   unsigned long long job_;
   std::ptrdiff_t programIndex_;
+  const char *arguments_;
   long long start_;
 };
 
