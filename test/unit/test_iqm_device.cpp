@@ -1688,6 +1688,10 @@ TEST_F(DeviceJobMockTest, SubmissionUsesServerDefaultsWhenOptionsUnset) {
 }
 
 TEST_F(DeviceJobMockTest, MultiProgramResultsPreserveInputOrderAndRetrieval) {
+  const auto wire_path = std::filesystem::temp_directory_path() /
+                         ("iqm-wire-" + std::to_string(iqm_study_trace::now()));
+  const ScopedEnvVar capture_wire("QDMI_STUDY_WIRE_PROGRAMS");
+  Set_env_var_raw("QDMI_STUDY_WIRE_PROGRAMS", wire_path.string().c_str());
   constexpr auto format = QDMI_PROGRAM_FORMAT_IQMJSON;
   constexpr auto first = R"({"name":"first","instructions":[
     {"name":"measure","locus":["QB2"],"args":{"key":"b"}},
@@ -1725,6 +1729,16 @@ TEST_F(DeviceJobMockTest, MultiProgramResultsPreserveInputOrderAndRetrieval) {
   EXPECT_EQ(request.at("circuits").at(0).at("name"), "first");
   EXPECT_EQ(request.at("circuits").at(1).at("name"), "second");
   EXPECT_EQ(request.at("shots"), shots);
+  std::ifstream input(wire_path);
+  std::string line;
+  ASSERT_TRUE(std::getline(input, line));
+  EXPECT_EQ(
+      nlohmann::json::parse(line),
+      nlohmann::json::array({request.at("circuits").at(0).at("instructions"),
+                             request.at("circuits").at(1).at("instructions")}));
+  EXPECT_FALSE(std::getline(input, line));
+  input.close();
+  std::filesystem::remove(wire_path);
 
   http_stub.queue_get(200, R"({"type":"circuit","status":"waiting"})");
   http_stub.queue_get(200, request.dump());

@@ -47,6 +47,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <fstream>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -1453,6 +1454,19 @@ int IQM_QDMI_device_job_submit_circuit(IQM_QDMI_Device_Job job) {
                                       *job->session_->quantum_computer_alias_);
   const auto payload = json_program.dump();
   payload_trace.finish(static_cast<long long>(payload.size()));
+  if (const auto *path = std::getenv("QDMI_STUDY_WIRE_PROGRAMS");
+      path != nullptr && *path != '\0') {
+    auto programs = nlohmann::json::array();
+    for (const auto &circuit : json_program.at("circuits")) {
+      programs.push_back(circuit.at("instructions"));
+    }
+    std::ofstream output(path, std::ios::app);
+    output << programs.dump() << '\n';
+    output.close();
+    if (!output) {
+      return QDMI_ERROR_FATAL;
+    }
+  }
   const auto token = job->session_->token_manager_->get_bearer_token();
   // A failed response can still represent an accepted remote job.
   job->status_ = QDMI_JOB_STATUS_FAILED;
