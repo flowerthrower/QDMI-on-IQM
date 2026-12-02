@@ -115,11 +115,15 @@ TEST(StudyTraceDeathTest, RecordsQueryArgumentsWithoutSerializingBuffers) {
             nullptr, QDMI_DEVICE_SESSION_PARAMETER_TOKEN, sizeof(token), token);
         IQM_QDMI_device_session_query_device_property(
             nullptr, QDMI_DEVICE_PROPERTY_NAME, 0, nullptr, nullptr);
+        iqm_study_trace::Span{"cpr::Session::Get"}.finish(
+            200, "https://private/api/v1/jobs/private-job/artifacts/"
+                 "measurement_counts?access=private");
         std::fclose(iqm_study_trace::stream());
         std::ifstream input(path);
         nlohmann::json setter;
         nlohmann::json query;
-        input >> setter >> query;
+        nlohmann::json request;
+        input >> setter >> query >> request;
         input.close();
         std::filesystem::remove(path);
         EXPECT_EQ(
@@ -131,6 +135,12 @@ TEST(StudyTraceDeathTest, RecordsQueryArgumentsWithoutSerializingBuffers) {
                                   {"size", 0},
                                   {"sizeOnly", 1}}));
         EXPECT_EQ(setter.dump().find(token), std::string::npos);
+        EXPECT_EQ(request.at("endpoint"),
+                  "api/v1/jobs/%s/artifacts/measurement_counts");
+        EXPECT_EQ(request.dump().find("private"), std::string::npos);
+        EXPECT_STREQ(
+            iqm_study_trace::endpointTemplate("https://host/new/private"),
+            "unclassified");
         std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
       },
       ::testing::ExitedWithCode(0), "");

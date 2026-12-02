@@ -24,6 +24,7 @@
 #include "iqm_api_config.hpp"
 
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 
@@ -94,3 +95,31 @@ std::string APIConfig::join_paths(const std::string &base,
 }
 
 } // namespace iqm
+
+namespace iqm_study_trace {
+const char *endpointTemplate(std::string_view url) noexcept {
+  url = url.substr(0, url.find_first_of("?#"));
+  for (const auto &[endpoint, pattern] : iqm::URLS) {
+    std::string_view path = url;
+    std::string_view remaining = pattern;
+    while (!remaining.empty()) {
+      const auto slash = path.rfind('/');
+      const auto separator = remaining.rfind('/');
+      const auto segment = path.substr(slash + 1);
+      const auto expected = remaining.substr(separator + 1);
+      if (segment.empty() || (expected != "%s" && segment != expected)) {
+        break;
+      }
+      if (separator == std::string_view::npos) {
+        return pattern.c_str();
+      }
+      if (slash == std::string_view::npos) {
+        break;
+      }
+      path = path.substr(0, slash);
+      remaining = remaining.substr(0, separator);
+    }
+  }
+  return "unclassified";
+}
+} // namespace iqm_study_trace

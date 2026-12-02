@@ -16,6 +16,10 @@
 
 namespace iqm_study_trace {
 
+/// Return an existing public API path template, omitting host, parameters and
+/// identifiers.
+const char *endpointTemplate(std::string_view url) noexcept;
+
 inline auto stream() noexcept -> std::FILE* {
   static auto* output = []() -> std::FILE* {
     const auto* path = std::getenv("QDMI_STUDY_TRACE");
@@ -101,16 +105,22 @@ public:
   auto operator=(const Span&) -> Span& = delete;
   ~Span() { finish(); }
 
-  void finish(long long value = 0) noexcept {
+  void finish(long long value = 0, std::string_view requestUrl = {}) noexcept {
     if (output_ != nullptr) {
       const auto end = now();
+      char detail[128];
+      if (!requestUrl.empty()) {
+        std::snprintf(detail, sizeof(detail), ",\"endpoint\":\"%s\"",
+                      endpointTemplate(requestUrl));
+      }
       std::fprintf(output_,
                    "{\"event\":\"%s\",\"start_ns\":%lld,\"end_ns\":%lld,"
                    "\"thread\":%zu,\"session\":%llu,\"job\":%llu,"
                    "\"program_index\":%td,\"value\":%lld%s}\n",
                    event_, start_, end,
                    std::hash<std::thread::id>{}(std::this_thread::get_id()),
-                   session_, job_, programIndex_, value, arguments_);
+                   session_, job_, programIndex_, value,
+                   requestUrl.empty() ? arguments_ : detail);
       output_ = nullptr;
     }
   }

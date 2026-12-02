@@ -115,7 +115,7 @@ cpr::Response Default_get(const cpr::Url &url,
                        timeout);
   iqm_study_trace::Span trace{"cpr::Session::Get"};
   auto response = session.Get();
-  trace.finish(response.status_code);
+  trace.finish(response.status_code, url.str());
   return response;
 }
 
@@ -132,7 +132,7 @@ cpr::Response Default_post(const cpr::Url &url,
   session.SetBodyView(cpr::BodyView{body});
   iqm_study_trace::Span trace{"cpr::Session::Post"};
   auto response = session.Post();
-  trace.finish(response.status_code);
+  trace.finish(response.status_code, url.str());
   return response;
 }
 
