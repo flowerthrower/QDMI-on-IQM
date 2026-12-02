@@ -18,9 +18,9 @@ development package; no QDMI driver library is linked into the device.
 | [curl]          | 8.23.0; system version on macOS | curl                           | HTTP transport                 |
 | [OpenSSL]       | ≥3; Linux                       | Apache-2.0                     | TLS                            |
 
-Linux wheels bundle OpenSSL; native builds use the installed OpenSSL development
-package. Windows uses Schannel and macOS uses system curl's TLS implementation.
-Updating a bundled library requires rebuilding the wheel.
+Linux wheels and C++ archives include OpenSSL. Building from source uses the
+installed OpenSSL development package instead. Windows and macOS use the
+operating system's TLS implementation.
 
 ## Optional Python integrations
 
@@ -40,7 +40,7 @@ The native C/C++ library does not depend on MQT Core or a Python framework.
 
 ## Build dependencies
 
-Native builds require a C++20 compiler, CMake 3.24 or newer, and Git. Linux
+Native builds require a C++20 compiler, CMake 3.28 or newer, and Git. Linux
 builds also require OpenSSL development headers. Python packaging uses
 `scikit-build-core`; documentation uses Sphinx and Doxygen. The `build`, `test`,
 and `docs` dependency groups install tools for their respective tasks. See

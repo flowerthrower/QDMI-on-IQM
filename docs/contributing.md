@@ -175,7 +175,7 @@ perfect. We will guide you through the process.
 ## Working on the C++ Library
 
 Building the project requires a C++20-capable C++ compiler and
-[CMake](https://cmake.org/) 3.24 or newer. Linux also requires the OpenSSL 3
+[CMake](https://cmake.org/) 3.28 or newer. Linux also requires the OpenSSL 3
 development package.
 
 CI runs offline C++ and Python checks separately from authenticated Resonance
@@ -450,6 +450,20 @@ The generated HTML site is written to `docs/_build/html/`.
 Documentation builds execute offline examples and cache their outputs. Use
 `uvx nox --non-interactive -s docs -- --live` with valid IQM credentials and an
 explicit target to execute provider-backed notebooks.
+
+## Releasing
+
+Merge the stable version update, then run `CD.yml` on `main` from the Actions
+tab, entering the project version, such as `1.6.0`. The workflow checks that it
+matches `pyproject.toml`, builds the Python distributions and C++ archives, and
+waits for approval through the `release` environment. After approval, it
+attaches the archives and `SHA256SUMS` before publishing the GitHub release. The
+release creates its version tag at the built commit and links to that tag's
+changelog and the changes since the previous release. The workflow then
+publishes the same Python distributions to PyPI.
+
+Retry failed jobs in the original workflow run to reuse its build artifacts. The
+workflow leaves published GitHub releases unchanged on retries.
 
 ## Tips for Development
 

@@ -9,6 +9,21 @@ with IQM's quantum computing hardware. See the
 The QDMI device connects to the unified IQM Server API to communicate with IQM's
 quantum computing hardware.
 
+### Prebuilt C++ device
+
+Download the `iqm-qdmi-device_*.tar.gz` archive for your operating system and
+CPU from the [Releases page] and extract it. Set `CMAKE_PREFIX_PATH` to the
+extracted `iqm-qdmi-device/` directory when configuring your project.
+
+```cmake
+find_package(iqm-qdmi-device CONFIG REQUIRED)
+target_link_libraries(my-application PRIVATE iqm-qdmi-device)
+```
+
+On Windows, add the archive's `bin/` directory to `PATH` before running your
+application. Linux archives require glibc 2.28 or newer, and macOS archives
+require macOS 13.3 or newer.
+
 ### Authentication Methods
 
 The QDMI device supports multiple authentication methods:
@@ -192,6 +207,14 @@ mqt_copy_qdmi_runtime(my_app iqm-qdmi-device)
 The helper copies the MQT Core QDMI driver, device library, and manifest beside
 the application. The driver resolves relative library paths from the manifest
 directory.
+
+Use `iqm-qdmi --catalog_path` to print the absolute path to the packaged device
+catalogue. Python code can read the same path from
+`iqm.qdmi.IQM_QDMI_CATALOG_PATH`.
+
+```bash
+export MQT_CORE_QDMI_CONFIG_FILE="$(iqm-qdmi --catalog_path)"
+```
 
 Python consumers use installed entry-point metadata to discover the manifest
 without importing provider code or loading the native library. The Python
@@ -673,4 +696,5 @@ request with less time than that left proceeds without waiting. Other clients
 using the same token spend from the same quota, so the device still honors the
 `Retry-After` header of an HTTP 429 response.
 
-[MQT Core installation guide]: https://mqt.readthedocs.io/projects/core/en/latest/installation.html#integrating-mqt-core-into-your-project
+[MQT Core installation guide]: https://mqt.readthedocs.io/projects/core/latest/installation.html#integrating-mqt-core-into-your-project
+[Releases page]: https://github.com/iqm-finland/QDMI-on-IQM/releases
