@@ -918,6 +918,7 @@ int IQM_QDMI_device_session_init(IQM_QDMI_Device_Session session) try {
 }
 
 void IQM_QDMI_device_session_free(IQM_QDMI_Device_Session session) {
+  const iqm_study_trace::FlushScope flush_scope{true};
   iqm_study_trace::Span trace{"session_free", session};
   if (session == nullptr) {
     return;
@@ -1097,6 +1098,7 @@ int Set_job_status(IQM_QDMI_Device_Job job, const nlohmann::json &response,
                             job->status_ == QDMI_JOB_STATUS_CANCELED)) {
     const auto record = iqm_study_trace::providerTiming(job->job_id_, response);
     std::fprintf(output, "%s\n", record.dump().c_str());
+    iqm_study_trace::FlushScope::request();
   }
   return QDMI_SUCCESS;
 }
@@ -1227,6 +1229,7 @@ int IQM_QDMI_device_session_retrieve_device_job_by_id(
 }
 
 void IQM_QDMI_device_job_free(IQM_QDMI_Device_Job job) {
+  const iqm_study_trace::FlushScope flush_scope{true};
   iqm_study_trace::Span trace{"job_free", nullptr, job};
   LOG_INFO("Freeing device job");
   delete job;
@@ -1522,6 +1525,7 @@ int Submit_circuit(IQM_QDMI_Device_Job job) {
 
   job->job_id_ = job_submission_json_response.at("id").get<std::string>();
   iqm_study_trace::accepted(job->session_, job, job->job_id_);
+  iqm_study_trace::FlushScope::request();
   job->status_ = QDMI_JOB_STATUS_SUBMITTED;
 
   // Log queue position if available
@@ -1601,6 +1605,7 @@ int IQM_QDMI_device_job_submit_calibration(IQM_QDMI_Device_Job job) try {
 }
 
 int IQM_QDMI_device_job_submit(IQM_QDMI_Device_Job job) try {
+  const iqm_study_trace::FlushScope flush_scope;
   iqm_study_trace::Span trace{"job_submit", nullptr, job};
   if (job == nullptr) {
     return QDMI_ERROR_INVALIDARGUMENT;
@@ -1797,11 +1802,13 @@ bool Is_job_done(IQM_QDMI_Device_Job job) {
 
 int IQM_QDMI_device_job_check(IQM_QDMI_Device_Job job,
                               QDMI_Job_Status *status) {
+  const iqm_study_trace::FlushScope flush_scope;
   iqm_study_trace::Span trace{"job_check", nullptr, job};
   return Check_job(job, status, std::nullopt);
 }
 
 int IQM_QDMI_device_job_wait(IQM_QDMI_Device_Job job, const size_t timeout) {
+  const iqm_study_trace::FlushScope flush_scope;
   const iqm_study_trace::Arguments args{{"timeout", timeout}};
   iqm_study_trace::Span trace{"job_wait", nullptr, job, -1, args.json};
   if (job == nullptr || job->job_id_.empty()) {

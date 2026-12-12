@@ -1665,6 +1665,70 @@ TEST_F(DeviceJobMockTest, SubmissionUsesServerDefaultsWhenOptionsUnset) {
   EXPECT_TRUE(request.contains("calibration_set_id"));
 }
 
+#if GTEST_HAS_DEATH_TEST
+/// Drives the mocked job fixture by hand, so that tracing can be switched on
+/// before the fixture makes its first device call.
+class TracedJobRun : public DeviceJobMockTest {
+public:
+  void TestBody() override {
+    // Read the trace while it is still open: only flushed records are there.
+    const auto read_events = [] {
+      std::vector<std::string> events;
+      std::ifstream input(std::getenv("QDMI_STUDY_TRACE"));
+      for (std::string line; std::getline(input, line);) {
+        const auto record = nlohmann::json::parse(line, nullptr, false);
+        EXPECT_TRUE(record.is_object()) << line;
+        events.push_back(record.is_object() ? record.value("event", "") : "");
+      }
+      return events;
+    };
+
+    http_stub.queue_post(200, R"({"id":"flushed-job"})");
+    ASSERT_EQ(Set_program(job, PRX_CZ_MEASURE_QB1), QDMI_SUCCESS);
+    ASSERT_EQ(IQM_QDMI_device_job_submit(job), QDMI_SUCCESS);
+    auto events = read_events();
+    EXPECT_EQ(std::ranges::count(events, "accepted"), 1);
+    // The flush follows the outermost span of the call.
+    ASSERT_FALSE(events.empty());
+    EXPECT_EQ(events.back(), "job_submit");
+
+    QDMI_Job_Status status{};
+    http_stub.queue_get(200, R"({"status":"queued"})");
+    ASSERT_EQ(IQM_QDMI_device_job_check(job, &status), QDMI_SUCCESS);
+    EXPECT_EQ(read_events(), events) << "a pending poll must not flush";
+
+    http_stub.queue_get(200, R"({"status":"completed"})");
+    ASSERT_EQ(IQM_QDMI_device_job_check(job, &status), QDMI_SUCCESS);
+    events = read_events();
+    EXPECT_EQ(std::ranges::count(events, "provider_timing"), 1);
+    EXPECT_EQ(events.back(), "job_check");
+  }
+
+  void Run() {
+    SetUp();
+    if (!HasFatalFailure()) {
+      TestBody();
+    }
+  }
+};
+
+TEST(StudyTraceDeathTest, KeepsAcceptedAndTerminalRecordsBeforeExit) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  ASSERT_EXIT(
+      {
+        const auto path =
+            std::filesystem::temp_directory_path() /
+            ("iqm-flush-" + std::to_string(iqm_study_trace::now()));
+        Set_env_var_raw("QDMI_STUDY_TRACE", path.string().c_str());
+        TracedJobRun run;
+        run.Run();
+        std::filesystem::remove(path);
+        std::_Exit(::testing::Test::HasFailure() ? 1 : 0);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+#endif
+
 TEST_F(DeviceJobMockTest, MultiProgramResultsPreserveInputOrderAndRetrieval) {
   const auto wire_path = std::filesystem::temp_directory_path() /
                          ("iqm-wire-" + std::to_string(iqm_study_trace::now()));
