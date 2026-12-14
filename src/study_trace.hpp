@@ -113,6 +113,34 @@ inline auto providerTiming(std::string_view remoteId,
   return record;
 }
 
+/// Record the size of one HTTP exchange and the server's Date header beside
+/// this node's UTC clock, so that provider timestamps can be placed on the
+/// local timeline. The header is copied only if it is plain text.
+inline void transfer(const int status, const long long uploaded,
+                     const long long downloaded,
+                     std::string_view serverDate) noexcept {
+  auto* output = stream();
+  if (output == nullptr) {
+    return;
+  }
+  if (serverDate.size() > 40 ||
+      serverDate.find_first_not_of(
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ,:+-") !=
+          std::string_view::npos) {
+    serverDate = {};
+  }
+  const auto unixNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+  std::fprintf(output,
+               "{\"event\":\"http_transfer\",\"start_ns\":%lld,"
+               "\"unix_ns\":%lld,\"value\":%d,\"uploaded_bytes\":%lld,"
+               "\"downloaded_bytes\":%lld,\"server_date\":\"%.*s\"}\n",
+               now(), static_cast<long long>(unixNs), status, uploaded,
+               downloaded, static_cast<int>(serverDate.size()),
+               serverDate.data());
+}
+
 struct Arguments {
   char json[256];
 

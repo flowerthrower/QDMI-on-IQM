@@ -310,6 +310,15 @@ cpr::Response Perform_with_retries(const cpr::Url &url,
     iqm_study_trace::Span attempt_trace{"http_attempt"};
     auto http_response = perform_attempt(remaining);
     attempt_trace.finish(http_response.status_code);
+    if (iqm_study_trace::stream() != nullptr) {
+      const auto date = http_response.header.find("Date");
+      iqm_study_trace::transfer(
+          static_cast<int>(http_response.status_code),
+          static_cast<long long>(http_response.uploaded_bytes),
+          static_cast<long long>(http_response.downloaded_bytes),
+          date != http_response.header.end() ? std::string_view{date->second}
+                                             : std::string_view{});
+    }
 
     if (http_response.error) {
       return http_response;
