@@ -100,13 +100,9 @@ parameters for the session:
 
 - **Base URL** (`QDMI_DEVICE_SESSION_PARAMETER_BASEURL`): The URL of the IQM
   server.
-- **Quantum Computer ID**
-  (`IQM_QDMI_DEVICE_SESSION_PARAMETER_QUANTUM_COMPUTER_ID`): Optional ID of the
-  specific quantum computer to use. If not set, falls back to `IQM_QC_ID`.
-- **Quantum Computer Alias**
-  (`IQM_QDMI_DEVICE_SESSION_PARAMETER_QUANTUM_COMPUTER_ALIAS`): Optional alias
-  of the specific quantum computer to use. If not set, falls back to
-  `IQM_QUANTUM_COMPUTER`, then the legacy `IQM_QC_ALIAS` alias.
+- **Backend** (`QDMI_DEVICE_SESSION_PARAMETER_BACKEND`): Optional nonempty
+  quantum computer UUID or alias. Include the terminating null character in the
+  size. In Python, pass `backend`.
 - **HTTP Request Timeout** (`QDMI_DEVICE_SESSION_PARAMETER_REQUESTTIMEOUT`):
   Optional positive `uint64_t` duration in milliseconds applied to every HTTP
   request made by the session. If not set, each request uses the default
@@ -129,14 +125,15 @@ parameters for the session:
 explicitly, the corresponding environment variable will be ignored. This allows
 you to override environment-based authentication when needed.
 
-If neither quantum computer ID nor alias is specified, the first available
-quantum computer from the server will be used.
+An explicit backend overrides the catalogue preset. If neither selects a
+backend, the device reads `IQM_QUANTUM_COMPUTER`. If that variable is unset or
+empty, the device uses the first quantum computer returned by the server. An
+explicitly empty backend is invalid. An unknown UUID or alias fails
+initialization.
 
 If the base URL is not specified explicitly, the session initialization path
 falls back to `IQM_SERVER_URL`, then its `IQM_BASE_URL` alias, before using the
-standard Resonance endpoint. A quantum computer alias similarly falls back to
-`IQM_QUANTUM_COMPUTER`, then its `IQM_QC_ALIAS` alias. `IQM_QC_ID` remains a
-separate quantum computer ID selector.
+standard Resonance endpoint.
 
 The session is initialized with `IQM_QDMI_device_session_init`, which:
 
@@ -160,11 +157,9 @@ When `IQM_QDMI_device_session_init` is called, the following steps occur:
 
 2. **Quantum Computer Selection**:
    - The system fetches the list of available quantum computers from the server.
-   - If a quantum computer ID was specified, it searches for that ID and
-     retrieves the corresponding alias.
-   - If a quantum computer alias was specified, it searches for that alias and
-     retrieves the corresponding ID.
-   - If neither was specified, the first available quantum computer is selected.
+   - The device looks for a matching UUID first, then a matching alias.
+   - It uses the selected computer's alias for architecture and job requests and
+     its UUID for availability queries.
 
 3. **Static Architecture Retrieval**:
    - The static quantum architecture is fetched, containing the qubits and their
@@ -267,8 +262,24 @@ device = qdmi_driver.open_device("iqm.emerald.mock", token="…")
 An explicit configuration augments built-in and installed device definitions and
 overrides definitions with the same stable ID. See
 [Python Package](python_package.md) for Qiskit integration and device queries.
-An explicitly configured quantum computer ID or alias takes precedence over both
-`IQM_QC_ID` and `IQM_QUANTUM_COMPUTER` environment defaults.
+
+### Migrating backend selection
+
+Use the same UUID or alias with the new selector. For example, replace
+`open_device(qc_alias="emerald:mock")` with
+`open_device(backend="emerald:mock")`.
+
+| Interface                     | Removed                           | Replacement                             |
+| ----------------------------- | --------------------------------- | --------------------------------------- |
+| QDMI session                  | `CUSTOM1` (ID), `CUSTOM2` (alias) | `QDMI_DEVICE_SESSION_PARAMETER_BACKEND` |
+| Catalogue session             | `custom1`, `custom2`              | `backend`                               |
+| Python adapters and offloader | `qc_id`, `qc_alias`               | `backend`                               |
+| Sampler and estimator         | `--qc-id`, `--qc-alias`           | `--backend`                             |
+| Environment                   | `IQM_QC_ID`, `IQM_QC_ALIAS`       | `IQM_QUANTUM_COMPUTER`                  |
+
+Update existing environments before submitting jobs. The device ignores the
+removed variables, so leaving them unchanged can select the first computer
+returned by the server.
 
 ## Running Jobs via Slurm
 
@@ -435,11 +446,19 @@ Execution requires the requested number of shots. Omit `heralding_mode` or use
 intact.
 
 After submission, `QDMI_DEVICE_JOB_PROPERTY_QUEUEPOSITION` reports the number of
-jobs ahead while the job is queued. Every property query refreshes the job
+jobs ahead while the job is queued. Each queue position query refreshes the job
 status and queue position from the IQM server. The query returns
 `QDMI_ERROR_BADSTATE` when the refreshed job is not queued and
 `QDMI_ERROR_NOTSUPPORTED` when the server does not provide a trustworthy queue
 position.
+
+Query `IQM_QDMI_DEVICE_JOB_PROPERTY_TIMELINE` for the latest server timeline as
+a NUL-terminated JSON array. Submission, status checks and retrieval by ID
+capture the timeline when IQM supplies one. Reading the property makes no HTTP
+request. Before submission, the query returns `QDMI_ERROR_BADSTATE`. For a
+submitted or retrieved job, it returns `QDMI_ERROR_NOTSUPPORTED` if the server
+has yet to provide a timeline. A later status check can supply one. An empty
+array (`[]`) is a valid snapshot.
 
 The QDMI device currently supports the following program formats:
 
@@ -715,12 +734,27 @@ read when `IQM_LOG_LEVEL` is unset or empty, and using it logs a notice at
 `ERROR` level. It will be removed in a future release.
 :::
 
+## Waiting for jobs
+
+`IQM_QDMI_device_job_wait` uses the IQM Server API's long-polling support for
+circuit jobs. The server returns as soon as the job finishes, fails or is
+canceled. Each request asks the server to wait up to ten seconds. If the server
+reports that this interval expired, the device updates the job metadata and
+immediately renews the request within the remaining wait budget.
+
+The device reserves one second of the configured request timeout for transport.
+For request timeouts below two seconds, calibration jobs and servers that ignore
+the long-poll parameters, it waits one second between status checks.
+`IQM_QDMI_device_job_check` and queue position queries always request the
+current status without waiting for completion.
+
 ## Rate limiting
 
-The IQM Server API meters requests against a per-account quota of 2000 units
-over a rolling ten-second window, and blocks the account for 30 seconds once
-that quota is exhausted. Submitting or cancelling a job costs 100 units and a
-read costs 10, so twenty submissions inside one window run the quota out.
+The [IQM Server API](https://resonance.iqm.tech/docs/api-reference) meters
+requests per account. Resonance currently allows 3,000 units per rolling
+ten-second window and blocks requests for 30 seconds if the quota is exceeded. A
+job status request costs 10 units, including a long poll. Submission costs 100
+units plus 100 per 10 MiB of payload. Limits and costs can change.
 
 Every successful response reports `RateLimit-Limit` and `RateLimit-Remaining`. A
 session follows what its own requests were told and waits out the rest of the
@@ -729,7 +763,7 @@ far cheaper than the block it avoids. Set `IQM_RATE_LIMIT_THRESHOLD_PERCENT` to
 another whole percentage to move that point, or to `0` to take the block
 instead. The wait comes out of the timeout of the request that triggered it; a
 request with less time than that left proceeds without waiting. Other clients
-using the same token spend from the same quota, so the device still honors the
+using the same account spend from the same quota, so the device still honors the
 `Retry-After` header of an HTTP 429 response.
 
 [MQT Core installation guide]: https://mqt.readthedocs.io/projects/core/latest/installation.html#integrating-mqt-core-into-your-project
