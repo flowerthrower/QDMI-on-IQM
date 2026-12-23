@@ -56,14 +56,17 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -129,6 +132,15 @@ struct IQM_QDMI_Device_Session_impl_d {
 
   /// Calibration set id
   std::string calibration_set_id_;
+
+  /// Fetch station data only when a client requests payload capabilities.
+  struct Feedback {
+    std::once_flag discovery;
+    std::set<size_t> measured;
+    std::set<size_t> drives;
+    std::string capabilities;
+  };
+  std::unique_ptr<Feedback> feedback_ = std::make_unique<Feedback>();
 
   /// Supports calibration jobs
   bool supports_calibration_jobs_ = false;
@@ -220,6 +232,10 @@ struct IQM_QDMI_Device_Job_impl_d {
   /// Latest server timeline, serialized only when queried.
   nlohmann::json timeline_;
   std::string serialized_timeline_;
+  /// Local session pin until IQM reports the calibration used for compilation.
+  std::string calibration_set_id_;
+  /// Latest server error messages, serialized as a JSON array.
+  std::string error_messages_;
   /// The number of jobs ahead while this job is queued.
   std::optional<size_t> queue_position_ = std::nullopt;
 };
@@ -540,6 +556,64 @@ Operation_applicability(size_t num_sites,
   return std::nullopt;
 }
 
+/// Register a gate only when its placements have a describable arity.
+void Register_operation(IQM_QDMI_Device_Session session,
+                        const std::string &name,
+                        const std::string &implementation,
+                        std::vector<std::vector<IQM_QDMI_Site>> loci) {
+  if (!Loci_are_describable(name, loci)) {
+    return;
+  }
+  auto &operation = session->operations_.emplace_back(
+      std::make_unique<IQM_QDMI_Operation_impl_d>());
+  operation->name_ = name;
+  operation->implementation_ = implementation;
+  operation->is_applicable_everywhere_ =
+      Operation_applicability(session->sites_ptr_.size(), loci);
+  session->operations_ptr_.emplace_back(operation.get());
+  session->operations_map_[name] = operation.get();
+  session->operations_sites_map_[operation.get()] = std::move(loci);
+}
+
+/// Record calibrated feedback endpoints and infer conditional reset where
+/// the same qubit also has a PRX implementation.
+void Register_feedback(
+    IQM_QDMI_Device_Session session,
+    const std::vector<std::vector<IQM_QDMI_Site>> &conditional,
+    bool has_reset) {
+  const auto measure = session->operations_map_.find("measure");
+  if (measure == session->operations_map_.end()) {
+    return;
+  }
+  const auto qubits = [session](const auto &loci) {
+    std::set<size_t> sites;
+    for (const auto &locus : loci) {
+      if (locus.size() == 1 && locus.front()->id_ < session->num_qubits_) {
+        sites.insert(locus.front()->id_);
+      }
+    }
+    return sites;
+  };
+  auto &feedback = *session->feedback_;
+  feedback.measured =
+      qubits(session->operations_sites_map_.at(measure->second));
+  feedback.drives = qubits(conditional);
+  const auto prx = session->operations_map_.find("prx");
+  if (has_reset || prx == session->operations_map_.end()) {
+    return;
+  }
+  const auto driven = qubits(session->operations_sites_map_.at(prx->second));
+  std::vector<std::vector<IQM_QDMI_Site>> loci;
+  for (const auto site : feedback.drives) {
+    if (feedback.measured.contains(site) && driven.contains(site)) {
+      loci.push_back({session->sites_ptr_[site]});
+    }
+  }
+  if (!loci.empty()) {
+    Register_operation(session, "reset", "", std::move(loci));
+  }
+}
+
 int Process_calibrated_gates(IQM_QDMI_Device_Session session) {
   iqm_study_trace::Span trace{"fetch_calibrated_gates", session};
   LOG_INFO("Processing calibrated gates");
@@ -573,13 +647,12 @@ int Process_calibrated_gates(IQM_QDMI_Device_Session session) {
   LOG_INFO("Using calibration set ID: " + session->calibration_set_id_);
 
   const auto &gates = dynamic_architecture.at("gates");
-  session->operations_.reserve(gates.size());
-  session->operations_map_.reserve(gates.size());
+  session->operations_.reserve(gates.size() + 1);
+  session->operations_map_.reserve(gates.size() + 1);
+  std::vector<std::vector<IQM_QDMI_Site>> feedback_loci;
   for (const auto &[gate_name, gate_details] : gates.items()) {
-    if (gate_name == "cc_prx" || gate_name == "reset_wait" ||
-        gate_name == "measure_fidelity") {
-      LOG_DEBUG("Skipping unsupported gate: " + gate_name);
-      continue; // Skip unsupported gates
+    if (gate_name == "reset_wait" || gate_name == "measure_fidelity") {
+      continue;
     }
     LOG_DEBUG("Processing gate: " + gate_name);
 
@@ -610,21 +683,26 @@ int Process_calibrated_gates(IQM_QDMI_Device_Session session) {
       }
     }
 
-    // The operation is only registered once its loci can be reported, so that
-    // the property interface never sees a gate it cannot describe.
-    if (!Loci_are_describable(gate_name, loci)) {
+    if (gate_name == "cc_prx") {
+      feedback_loci = std::move(loci);
       continue;
     }
+    Register_operation(session, gate_name, default_implementation,
+                       std::move(loci));
+  }
 
-    auto &operation = session->operations_.emplace_back(
-        std::make_unique<IQM_QDMI_Operation_impl_d>());
-    operation->name_ = gate_name;
-    operation->implementation_ = default_implementation;
-    operation->is_applicable_everywhere_ =
-        Operation_applicability(session->sites_ptr_.size(), loci);
-    session->operations_ptr_.emplace_back(operation.get());
-    session->operations_map_[gate_name] = operation.get();
-    session->operations_sites_map_[operation.get()] = std::move(loci);
+  if (!feedback_loci.empty()) {
+    Register_feedback(session, feedback_loci, gates.contains("reset"));
+  }
+
+  // Delay is an uncalibrated circuit operation on physical qubits.
+  if (!gates.contains("delay") && session->num_qubits_ != 0) {
+    std::vector<std::vector<IQM_QDMI_Site>> loci;
+    loci.reserve(session->num_qubits_);
+    for (size_t i = 0; i < session->num_qubits_; ++i) {
+      loci.push_back({session->sites_ptr_[i]});
+    }
+    Register_operation(session, "delay", "", std::move(loci));
   }
   return QDMI_SUCCESS;
 }
@@ -794,6 +872,133 @@ int Process_calibration_metrics(IQM_QDMI_Device_Session session) {
     }
   }
   return QDMI_SUCCESS;
+}
+
+/// One device tick is a sample on every qubit drive. Trigger clocks and
+/// instruction granularity do not determine the sample period.
+std::optional<double> Drive_period(IQM_QDMI_Device_Session session,
+                                   const nlohmann::json &channels) try {
+  double rate = 0.;
+  for (size_t i = 0; i < session->num_qubits_; ++i) {
+    const auto &drive =
+        channels.at(session->sites_ptr_[i]->name_ + "__drive.awg");
+    const auto sample = drive.at("sampling_rate").get<double>();
+    if (!(sample > 0.) || (i != 0 && sample != rate)) {
+      return std::nullopt;
+    }
+    rate = sample;
+  }
+  if (rate > 0. && std::isfinite(1. / rate)) {
+    return 1. / rate;
+  }
+  return std::nullopt;
+} catch (const nlohmann::json::exception &) {
+  return std::nullopt;
+}
+
+/// Join calibrated measurements to the readout channels of conditional drives.
+std::optional<std::set<std::pair<size_t, size_t>>>
+Feedback_routes(IQM_QDMI_Device_Session session, const nlohmann::json &channels,
+                const nlohmann::json &design) try {
+  // The station returns one record per DUT, with no guaranteed order.
+  if (!design.is_array() || design.size() != 1) {
+    return std::nullopt;
+  }
+  const auto &drives = session->feedback_->drives;
+  const auto &measured = session->feedback_->measured;
+  const auto &lines =
+      design.front().at("content").at("components").at("probe_line");
+  if (!lines.is_array()) {
+    return std::nullopt;
+  }
+  std::unordered_map<std::string, std::vector<size_t>> sources;
+  for (const auto &line : lines) {
+    const auto [source, inserted] =
+        sources.try_emplace(line.at("name").get<std::string>() + "__readout");
+    if (!inserted) {
+      return std::nullopt;
+    }
+    for (const auto &name :
+         line.at("connections").get_ref<const nlohmann::json::array_t &>()) {
+      const auto site =
+          session->sites_map_.find(name.get_ref<const std::string &>());
+      if (site != session->sites_map_.end() &&
+          measured.contains(site->second->id_)) {
+        source->second.push_back(site->second->id_);
+      }
+    }
+  }
+  std::set<std::pair<size_t, size_t>> routes;
+  for (const auto drive : drives) {
+    const auto &name = session->sites_ptr_[drive]->name_;
+    const auto &inputs =
+        channels.at(name + "__drive.awg").at("fast_feedback_sources");
+    for (const auto &input :
+         inputs.get_ref<const nlohmann::json::array_t &>()) {
+      const auto line = sources.find(input.get_ref<const std::string &>());
+      if (line == sources.end()) {
+        return std::nullopt;
+      }
+      for (const auto source : line->second) {
+        routes.emplace(source, drive);
+      }
+    }
+  }
+  return routes;
+} catch (const nlohmann::json::exception &) {
+  return std::nullopt;
+}
+
+std::string Payload_capabilities(IQM_QDMI_Device_Session session) {
+  const auto artifact = [session](iqm::API_ENDPOINT endpoint) {
+    const auto url =
+        session->api_config_->url(endpoint, session->quantum_computer_alias_);
+    const auto response = iqm::http::Get(
+        url, session->token_manager_->get_bearer_token(),
+        *session->connection_pool_, session->request_timeout_,
+        &session->rate_limit_, iqm::http::ERROR_LOG_POLICY::LOG_AS_DEBUG);
+    if (iqm::http::Handle_response(response) != QDMI_SUCCESS) {
+      return nlohmann::json{};
+    }
+    return nlohmann::json::parse(response.text, nullptr, false);
+  };
+  const auto channels = artifact(iqm::API_ENDPOINT::GET_CHANNEL_PROPERTIES);
+  nlohmann::json metadata = {
+      {"schema", "mqt.payload-capabilities.v1"},
+      {"capabilities", nlohmann::json::array()},
+  };
+  if (auto dt = Drive_period(session, channels)) {
+    metadata["dt"] = *dt;
+  }
+  if (session->feedback_->drives.empty() ||
+      session->feedback_->measured.empty()) {
+    metadata["feedback_routes"] = nlohmann::json::array();
+    return metadata.dump();
+  }
+  if (!channels.is_object()) {
+    return {};
+  }
+  const auto routes = Feedback_routes(
+      session, channels, artifact(iqm::API_ENDPOINT::GET_CHIP_DESIGN_RECORDS));
+  if (!routes) {
+    return metadata.contains("dt") ? metadata.dump() : std::string{};
+  }
+  metadata["feedback_routes"] = *routes;
+  if (!routes->empty()) {
+    metadata["capabilities"].push_back({
+        {"id", "forward-branching"},
+        {
+            "constraints",
+            {
+                {"max-control-flow-nesting-depth", 1},
+                {"max-condition-width", 1},
+                {"requires-register-equality", 1},
+                {"unitary-only-branches", 1},
+            },
+        },
+    });
+  }
+  return metadata.dump();
 }
 
 int Initialize_device_session(IQM_QDMI_Device_Session session) {
@@ -1005,17 +1210,47 @@ int IQM_QDMI_device_session_create_device_job(IQM_QDMI_Device_Session session,
 
   *job = new IQM_QDMI_Device_Job_impl_d;
   (*job)->session_ = session;
+  (*job)->calibration_set_id_ = session->calibration_set_id_;
   (*job)->status_ = QDMI_JOB_STATUS_CREATED;
   LOG_INFO("Created new device job");
   return QDMI_SUCCESS;
 }
 
 namespace {
-void Update_timeline(IQM_QDMI_Device_Job job, nlohmann::json &response) {
+void Update_job_metadata(IQM_QDMI_Device_Job job, nlohmann::json &response,
+                         const std::optional<cpr::Bearer> &token) {
   if (const auto timeline = response.find("timeline");
       timeline != response.end() && timeline->is_array()) {
     job->timeline_ = std::move(*timeline);
     job->serialized_timeline_.clear();
+  }
+  if (job->calibration_) {
+    return;
+  }
+  if (const auto compilation = response.find("compilation");
+      compilation != response.end() && compilation->is_object()) {
+    if (const auto id = compilation->find("calibration_set_id");
+        id != compilation->end() && id->is_string() &&
+        Canonical_uuid(id->get_ref<const std::string &>())) {
+      job->calibration_set_id_ = id->get<std::string>();
+    }
+  }
+  if (const auto errors = response.find("errors");
+      errors != response.end() && errors->is_array()) {
+    auto messages = nlohmann::json::array();
+    for (const auto &error : *errors) {
+      if (const auto message = error.find("message");
+          message != error.end() && message->is_string()) {
+        messages.push_back(iqm::http::Diagnostic_text(
+            message->get_ref<const std::string &>(), token, false));
+        if (job->status_ == QDMI_JOB_STATUS_FAILED) {
+          LOG_ERROR("Job " + job->job_id_ +
+                    " failed: " + messages.back().dump(-1, ' ', true));
+        }
+      }
+    }
+    job->error_messages_ =
+        messages.dump(-1, ' ', true, nlohmann::json::error_handler_t::replace);
   }
 }
 
@@ -1053,17 +1288,6 @@ int Set_job_status(IQM_QDMI_Device_Job job, nlohmann::json &response,
     job->status_ = QDMI_JOB_STATUS_CANCELED;
   } else if (native_status == "failed") {
     job->status_ = QDMI_JOB_STATUS_FAILED;
-    if (const auto errors = response.find("errors");
-        errors != response.end() && errors->is_array()) {
-      for (const auto &error : *errors) {
-        if (const auto message = error.find("message");
-            message != error.end() && message->is_string()) {
-          LOG_ERROR("Job " + job->job_id_ + " failed: " +
-                    iqm::http::Diagnostic_text(
-                        message->get_ref<const std::string &>(), token));
-        }
-      }
-    }
   } else {
     LOG_ERROR("Unknown job status: " +
               iqm::http::Diagnostic_text(native_status, token));
@@ -1077,7 +1301,7 @@ int Set_job_status(IQM_QDMI_Device_Job job, nlohmann::json &response,
     std::fprintf(output, "%s\n", record.dump().c_str());
     iqm_study_trace::FlushScope::request();
   }
-  Update_timeline(job, response);
+  Update_job_metadata(job, response, token);
   return QDMI_SUCCESS;
 }
 
@@ -1096,26 +1320,60 @@ Submission_queue_position(const nlohmann::json &response) {
   return position->get<size_t>();
 }
 
-/// Recover the native circuit's output positions without using physical IDs.
+/// Collect output positions and validate feedback references in circuit order.
+/// Reattaching only needs the readout of an already accepted circuit.
 bool Set_output_layout(IQM_QDMI_Device_Job_impl_d::Program_results &result,
-                       const nlohmann::json &circuit) {
+                       const nlohmann::json &circuit, bool validate_feedback) {
   const auto &instructions = circuit.at("instructions");
   if (!instructions.is_array()) {
     return false;
   }
   std::vector<std::pair<std::string, size_t>> layout;
+  std::unordered_set<std::string_view> keys;
+  std::unordered_map<std::string_view, const nlohmann::json *> sources;
   for (const auto &instruction : instructions) {
-    if (instruction.at("name") != "measure") {
-      continue;
+    const auto &name = instruction.at("name");
+    if (name == "measure") {
+      const auto &args = instruction.at("args");
+      const auto &key = args.at("key").get_ref<const std::string &>();
+      const auto &locus = instruction.at("locus");
+      if (key.empty() || !locus.is_array() || locus.empty() ||
+          !keys.insert(key).second) {
+        return false;
+      }
+      layout.emplace_back(key, locus.size());
+      if (validate_feedback) {
+        const auto signal = args.find("feedback_key");
+        if (signal != args.end() &&
+            (!signal->is_string() ||
+             !sources.emplace(signal->get_ref<const std::string &>(), &locus)
+                  .second)) {
+          LOG_ERROR("Measurement feedback keys must be unique strings within a "
+                    "circuit");
+          return false;
+        }
+      }
+    } else if (validate_feedback && name == "cc_prx") {
+      const auto args = instruction.find("args");
+      if (args == instruction.end() || !args->is_object()) {
+        LOG_ERROR("cc_prx requires feedback arguments");
+        return false;
+      }
+      const auto key = args->find("feedback_key");
+      const auto qubit = args->find("feedback_qubit");
+      if (key == args->end() || !key->is_string() || qubit == args->end() ||
+          !qubit->is_string()) {
+        LOG_ERROR("cc_prx requires a string feedback_key and feedback_qubit");
+        return false;
+      }
+      const auto source = sources.find(key->get_ref<const std::string &>());
+      if (source == sources.end() ||
+          std::ranges::find(*source->second, *qubit) == source->second->end()) {
+        LOG_ERROR("cc_prx must refer to an earlier measurement containing the "
+                  "feedback qubit");
+        return false;
+      }
     }
-    const auto key = instruction.at("args").at("key").get<std::string>();
-    const auto &locus = instruction.at("locus");
-    if (key.empty() || !locus.is_array() || locus.empty() ||
-        std::ranges::any_of(
-            layout, [&](const auto &field) { return field.first == key; })) {
-      return false;
-    }
-    layout.emplace_back(key, locus.size());
   }
   result.output_layout = std::move(layout);
   return true;
@@ -1181,7 +1439,8 @@ int IQM_QDMI_device_session_retrieve_device_job_by_id(
     retrieved_job->results_.resize(circuits.size());
     for (size_t i = 0; i < circuits.size(); ++i) {
       if (circuits[i].is_object() &&
-          !Set_output_layout(retrieved_job->results_[i], circuits[i])) {
+          !Set_output_layout(retrieved_job->results_[i], circuits[i],
+                             /*validate_feedback=*/false)) {
         return QDMI_ERROR_FATAL;
       }
     }
@@ -1409,6 +1668,14 @@ int IQM_QDMI_device_job_query_property(IQM_QDMI_Device_Job job,
                         job->serialized_timeline_.c_str(), prop, size, value,
                         size_ret)
   }
+  if (prop == IQM_QDMI_DEVICE_JOB_PROPERTY_ERROR_MESSAGES) {
+    if (job->error_messages_.empty()) {
+      return QDMI_ERROR_NOTSUPPORTED;
+    }
+    ADD_STRING_PROPERTY(IQM_QDMI_DEVICE_JOB_PROPERTY_ERROR_MESSAGES,
+                        job->error_messages_.c_str(), prop, size, value,
+                        size_ret)
+  }
   if (prop == QDMI_DEVICE_JOB_PROPERTY_QUEUEPOSITION) {
     QDMI_Job_Status status = QDMI_JOB_STATUS_CREATED;
     const auto result = IQM_QDMI_device_job_check(job, &status);
@@ -1439,14 +1706,14 @@ int IQM_QDMI_device_job_query_property(IQM_QDMI_Device_Job job,
   if (job->calibration_ && prop == QDMI_DEVICE_JOB_PROPERTY_SHOTSNUM) {
     return QDMI_ERROR_NOTSUPPORTED;
   }
-  if (job->retrieved_ &&
+  if (job->calibration_set_id_.empty() &&
       prop == IQM_QDMI_DEVICE_JOB_PROPERTY_CALIBRATION_SET_ID) {
     // A retrieved job may have used a different calibration than this session.
     return QDMI_ERROR_NOTSUPPORTED;
   }
   ADD_STRING_PROPERTY(IQM_QDMI_DEVICE_JOB_PROPERTY_CALIBRATION_SET_ID,
-                      job->session_->calibration_set_id_.c_str(), prop, size,
-                      value, size_ret)
+                      job->calibration_set_id_.c_str(), prop, size, value,
+                      size_ret)
   ADD_SINGLE_VALUE_PROPERTY(QDMI_DEVICE_JOB_PROPERTY_PROGRAMFORMAT,
                             QDMI_Program_Format, job->program_format_, prop,
                             size, value, size_ret)
@@ -1477,7 +1744,8 @@ int Submit_circuit(IQM_QDMI_Device_Job job) {
                                         job, static_cast<std::ptrdiff_t>(i)};
       auto circuit = nlohmann::json::parse(program.begin(), program.end());
       parse_trace.finish();
-      if (!Set_output_layout(job->results_[i], circuit)) {
+      if (!Set_output_layout(job->results_[i], circuit,
+                             /*validate_feedback=*/true)) {
         return QDMI_ERROR_INVALIDARGUMENT;
       }
       json_program["circuits"].push_back(std::move(circuit));
@@ -1533,7 +1801,7 @@ int Submit_circuit(IQM_QDMI_Device_Job job) {
   iqm_study_trace::FlushScope::request();
   job->status_ = QDMI_JOB_STATUS_SUBMITTED;
 
-  Update_timeline(job, job_submission_json_response);
+  Update_job_metadata(job, job_submission_json_response, token);
 
   // Log queue position if available
   std::string log_message = "Submitted job with ID: " + job->job_id_;
@@ -2304,27 +2572,6 @@ Probe_quantum_computer(IQM_QDMI_Device_Session session,
 }
 
 /**
- * @brief Ask the IQM Server whether the quantum computer is healthy.
- * @param session Initialized device session
- * @return Whether the quantum computer reported itself healthy, paired with the
- *         outcome of the probe.
- */
-std::pair<PROBE_OUTCOME, bool>
-Get_device_health(IQM_QDMI_Device_Session session) {
-  const auto [outcome, response] = Probe_quantum_computer(
-      session, iqm::API_ENDPOINT::GET_QUANTUM_COMPUTER_HEALTH);
-  if (outcome != PROBE_OUTCOME::ANSWERED) {
-    return {outcome, false};
-  }
-  const auto healthy = response.find("healthy");
-  if (healthy == response.end() || !healthy->is_boolean()) {
-    LOG_DEBUG("Health response does not contain a boolean healthy");
-    return {PROBE_OUTCOME::UNAVAILABLE, false};
-  }
-  return {PROBE_OUTCOME::ANSWERED, healthy->get<bool>()};
-}
-
-/**
  * @brief Ask the IQM Server about the queue of the quantum computer.
  * @param session Initialized device session
  * @return The queue availability, paired with the outcome of the probe.
@@ -2365,14 +2612,33 @@ std::optional<size_t> Get_queue_length(IQM_QDMI_Device_Session session) {
  * @return The status to report through @c QDMI_DEVICE_PROPERTY_STATUS
  */
 QDMI_Device_Status Get_device_status(IQM_QDMI_Device_Session session) {
-  const auto [health_outcome, healthy] = Get_device_health(session);
-  if (health_outcome == PROBE_OUTCOME::ANSWERED && !healthy) {
-    return QDMI_DEVICE_STATUS_MAINTENANCE;
-  }
+  const auto [health_outcome, response] = Probe_quantum_computer(
+      session, iqm::API_ENDPOINT::GET_QUANTUM_COMPUTER_HEALTH);
   if (health_outcome == PROBE_OUTCOME::UNAVAILABLE) {
-    // Something is wrong with the backend, so claiming an idle device would
-    // invite a submission that is bound to fail.
     return QDMI_DEVICE_STATUS_BUSY;
+  }
+  const auto status = response.find("operational_status");
+  const bool legacy = status == response.end();
+  if (health_outcome == PROBE_OUTCOME::ANSWERED) {
+    // Older servers return the health reading directly.
+    const auto *reading = &response;
+    if (!legacy) {
+      if (*status == "maintenance") {
+        return QDMI_DEVICE_STATUS_MAINTENANCE;
+      }
+      const auto health = response.find("health");
+      if (*status != "online" || health == response.end()) {
+        return QDMI_DEVICE_STATUS_BUSY;
+      }
+      reading = &*health;
+    }
+    const auto healthy = reading->find("healthy");
+    if (healthy == reading->end() || !healthy->is_boolean()) {
+      return QDMI_DEVICE_STATUS_BUSY;
+    }
+    if (!healthy->get<bool>()) {
+      return QDMI_DEVICE_STATUS_MAINTENANCE;
+    }
   }
 
   const auto [queue_outcome, availability] = Get_queue_availability(session);
@@ -2383,7 +2649,8 @@ QDMI_Device_Status Get_device_status(IQM_QDMI_Device_Session session) {
     // A healthy quantum computer that does not expose a queue.
     return QDMI_DEVICE_STATUS_IDLE;
   }
-  if (availability.is_available.has_value() && !*availability.is_available) {
+  // Resonance lists pay-as-you-go windows. Online mocks can have none.
+  if (legacy && availability.is_available == false) {
     return QDMI_DEVICE_STATUS_MAINTENANCE;
   }
   if (availability.queue_length.value_or(QUEUE_BUSY_THRESHOLD) >=
@@ -2466,6 +2733,18 @@ int IQM_QDMI_device_session_query_device_property(
   ADD_LIST_PROPERTY(QDMI_DEVICE_PROPERTY_SUPPORTEDPROGRAMFORMATS,
                     QDMI_Program_Format, SUPPORTED_PROGRAM_FORMATS, prop, size,
                     value, size_ret)
+  if (prop == IQM_QDMI_DEVICE_PROPERTY_PAYLOAD_CAPABILITIES) {
+    auto &feedback = *session->feedback_;
+    std::call_once(feedback.discovery, [&] {
+      feedback.capabilities = Payload_capabilities(session);
+    });
+    if (feedback.capabilities.empty()) {
+      return QDMI_ERROR_NOTSUPPORTED;
+    }
+    ADD_STRING_PROPERTY(IQM_QDMI_DEVICE_PROPERTY_PAYLOAD_CAPABILITIES,
+                        feedback.capabilities.c_str(), prop, size, value,
+                        size_ret)
+  }
   ADD_STRING_PROPERTY(IQM_QDMI_DEVICE_PROPERTY_CALIBRATION_SET_ID,
                       session->calibration_set_id_.c_str(), prop, size, value,
                       size_ret)
@@ -2589,7 +2868,7 @@ int IQM_QDMI_device_session_query_operation_property(
   size_t num_op_params = 0;
   if (operation->name_ == "prx") {
     num_op_params = 2;
-  } else if (operation->name_ == "prx_12") {
+  } else if (operation->name_ == "prx_12" || operation->name_ == "delay") {
     num_op_params = 1;
   }
   ADD_SINGLE_VALUE_PROPERTY(QDMI_OPERATION_PROPERTY_PARAMETERSNUM, size_t,

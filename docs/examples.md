@@ -52,11 +52,12 @@ the following variables are set as needed:
 
 `IQM_BASE_URL` remains supported as an alias for `IQM_SERVER_URL`.
 
-For the full set of authentication options available when configuring C++
-sessions directly, see [Authentication Methods](usage.md#authentication-methods)
-in the Usage Guide. Its
-[session configuration example](usage.md#session-configuration) is taken from
-the internal C++ test helper; it is not an installed client API.
+See [authentication methods](configuration.md#authentication-methods) for other
+ways to connect. You can [reuse a session](configuration.md#reuse-a-session) for
+a [Qiskit circuit](qiskit.md), a [PennyLane QNode](pennylane.md), and a
+[CUDA-Q kernel](cudaq.md). For C++, the
+[native session example](configuration.md#native-session-parameters) uses an
+internal test helper.
 
 With `--backend sim`, the examples use MQT Core's `DDSIMBackend`. The simulator
 target matches the benchmark size or the number of qubits in the QSCI ansatz.
@@ -64,7 +65,8 @@ target matches the benchmark size or the number of qubits in the QSCI ansatz.
 You can either run the full suite of examples using the dedicated `nox` session
 or individually execute the scripts from the command line. For cluster jobs, see
 [IQM on Slurm](slurm.md) for explicit compilation, device selection, and license
-requests using MQT Core's shared deployment.
+requests. To submit individual circuits from Python, use the
+[Qiskit offloader](slurm.md#submit-jobs-with-the-qiskit-offloader).
 
 ```console
 # Run the entire suite
@@ -105,9 +107,9 @@ Its standalone dependencies exclude Qiskit 2.6.0 because its
 can prevent PySCF's OpenMP runtime from loading on Linux.
 :::
 
-The QSCI example uses native Qiskit sampler and estimator primitives. Its
-positive `--shots` value sets the sampler shot count and the estimator precision
-to `1 / sqrt(shots)`. Qiskit rounds the estimator shot count up from
+The QSCI example uses the IQM backend’s sampler and estimator. Its positive
+`--shots` value sets the sampler shot count and the estimator precision to
+`1 / sqrt(shots)`. The estimator rounds the shot count up from
 `1 / precision**2` for each measurement circuit and groups compatible
 observables, so this value is not a total VQE shot budget.
 
@@ -118,8 +120,8 @@ To understand how the backend behaves on standard programs, we move on to
 collects representative quantum algorithms across several abstraction levels. In
 this repository, the benchmark scripts show how to generate those programs,
 transpile them for the selected target, execute them through
-{py:class}`~qiskit.primitives.BackendSamplerV2`, and inspect the resulting
-bitstring distributions.
+[the IQM backend’s sampler](qiskit.md#use-qiskit-primitives), and inspect the
+resulting bitstring distributions.
 
 The `examples/mqt_bench.py` entrypoint currently covers the following
 algorithms:

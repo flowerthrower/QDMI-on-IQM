@@ -1,47 +1,67 @@
 # QDMI on IQM
 
-**QDMI on IQM** is IQM's official, production-ready implementation of the
+**QDMI on IQM** is IQM’s official implementation of the
 [Quantum Device Management Interface (QDMI)](https://github.com/Munich-Quantum-Software-Stack/qdmi).
+The C++20 library uses the
+[IQM Server API](https://resonance.iqm.tech/docs/api-reference) to query
+calibrations, submit circuits, and retrieve results.
 
-By providing this officially supported implementation, IQM empowers HPC centers
-and middleware developers to embed IQM processors via a stable, vendor-agnostic
-standard—no fragile, bespoke adapter chains, just clean integration through a
-shared interface.
+## Choose your SDK
 
-The library is written in C++20 and communicates with IQM hardware through the
-[IQM Server API](https://resonance.iqm.tech/docs/api-reference), handling
-session control, calibration queries, and job lifecycle management
-transparently. Pre-compiled binaries for all major platforms are provided
-alongside a Python wrapper for straightforward installation via `pip` or `uv`.
+Set `IQM_TOKEN` or `IQM_TOKENS_FILE` as described under
+[authentication methods](configuration.md#authentication-methods). The Emerald
+mock runs on IQM Resonance and requires an account.
 
-## Where to Start
+| SDK                       | What you can do                                                             |
+| ------------------------- | --------------------------------------------------------------------------- |
+| [Qiskit](qiskit.md)       | Compile for a calibrated backend and set IQM run-request options.           |
+| [PennyLane](pennylane.md) | Run finite-shot QNodes, including on devices with computational resonators. |
+| [CUDA-Q](cudaq.md)        | Sample a kernel on a Resonance mock or on hardware.                         |
 
-| I want to…                                                       | Start here                                                 |
-| :--------------------------------------------------------------- | :--------------------------------------------------------- |
-| Run quantum circuits on IQM hardware from **Python / Qiskit**    | [Qiskit Integration](qiskit.md)                            |
-| Run end-to-end example workloads (benchmarks, quantum chemistry) | [Examples](examples.md)                                    |
-| Integrate the C++ library directly                               | [Usage Guide](usage.md)                                    |
-| Integrate with **Slurm** on an HPC cluster                       | [IQM on Slurm](slurm.md)                                   |
-| Install via **Spack** on an HPC cluster                          | [Spack Guide](spack_guide.md)                              |
-| Understand the Python package and its entry points               | [Python Package](python_package.md)                        |
-| Compare integration options for my HPC site                      | [Integration Scenarios Analysis](integration_scenarios.md) |
-| Stand up IQM access on a Slurm cluster as an administrator       | [Administrator Guide](admin_guide.md)                      |
-| Contribute to the project                                        | [Contributing](contributing.md)                            |
+To try your SDK locally without an account, follow the
+[MQT Core 4.3 SDK guides](https://mqt.readthedocs.io/projects/core/latest/qdmi/index.html#sdk-adapters)
+and run the Bell circuit on the DDSIM simulator. If you already have an open IQM
+device, you can [reuse its session](configuration.md#reuse-a-session) when
+switching SDKs.
+
+## Where to start
+
+| I want to…                                   | Start here                                        |
+| -------------------------------------------- | ------------------------------------------------- |
+| Install the Python package or native library | [Installation](installation.md)                   |
+| Connect to IQM Resonance or a local server   | [Configuration](configuration.md)                 |
+| Choose a backend                             | [Device catalogue](device_catalog.md)             |
+| Check supported inputs and results           | [Capabilities and limitations](capabilities.md)   |
+| Locate the installed files                   | [Python package](python_package.md)               |
+| Submit a job and retrieve results            | [Native device usage](usage.md)                   |
+| Diagnose a failure or recover a job          | [Troubleshooting](troubleshooting.md)             |
+| Run a job on a cluster                       | [Slurm integration](slurm.md)                     |
+| Run benchmark or chemistry workloads         | [Examples](examples.md)                           |
+| Install with Spack                           | [Spack guide](spack_guide.md)                     |
+| Compare options for an HPC site              | [Integration scenarios](integration_scenarios.md) |
+| Set up cluster access                        | [Administrator guide](admin_guide.md)             |
+| Build and test the provider                  | [Development and testing](development.md)         |
+| Contribute a change                          | [Contributing](contributing.md)                   |
+
+<!-- rumdl-disable MD040 -->
 
 ```{toctree}
 :maxdepth: 1
 :caption: User Guide
 
-examples
+installation
+Configuration <configuration>
+Device catalogue <device_catalog>
 qiskit
 pennylane
-usage
+cudaq
 python_package
+Native device usage <usage>
+capabilities
 slurm
-
+troubleshooting
+Examples <examples>
 spack_guide
-
-CHANGELOG
 ```
 
 ```{toctree}
@@ -57,9 +77,8 @@ admin_guide
 :caption: Developer Guide
 
 dependencies
+Development and testing <development>
 contributing
-support
-security
 ```
 
 ```{toctree}
@@ -69,3 +88,14 @@ security
 C/C++ API reference <c-cpp-api>
 Python API reference <python-api/iqm/qdmi/index>
 ```
+
+```{toctree}
+:maxdepth: 1
+:caption: Project information
+
+CHANGELOG
+support
+security
+```
+
+<!-- rumdl-enable MD040 -->

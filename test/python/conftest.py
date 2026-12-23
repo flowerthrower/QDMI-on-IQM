@@ -83,6 +83,15 @@ def offline_service(
         "/cocos/health": metadata[4],
     }
 
+    if variant == "missing_measure":
+        # Garnet subset. QB1 and QB2 share PL-1 and both accept its readout.
+        artifacts = "/api/v1/quantum-computers/default/artifacts"
+        responses[f"{artifacts}/channel-properties"] = {
+            f"{name}__drive.awg": {"fast_feedback_sources": ["PL-1__readout"]} for name in ("QB1", "QB2")
+        }
+        lines = [{"name": "PL-1", "connections": ["QB1", "QB2"]}]
+        responses[f"{artifacts}/chip-design-records"] = [{"content": {"components": {"probe_line": lines}}}]
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             if self.path in responses:
@@ -91,7 +100,15 @@ def offline_service(
                 response = {
                     "status": "ready",
                     "timeline": [{"source": "iqm", "status": "created", "timestamp": "2026-01-01T00:00:00Z"}],
+                    "compilation": {"calibration_set_id": calibration},
                 }
+                if variant == "failed_job":
+                    response.update(
+                        status="failed",
+                        errors=[{"message": "Rejected offline credential"}, {"message": "A diagnostic\nmessage"}],
+                    )
+            elif self.path == "/api/v1/jobs/offline-job/payload":
+                response = offline_submissions[-1]
             elif self.path in {
                 "/api/v1/jobs/offline-job/artifacts/measurement_counts",
                 "/api/v1/jobs/offline-job/artifacts/measurements",
@@ -154,4 +171,4 @@ def offline_backend(offline_service: str) -> IQMBackend:
     """Return a Qiskit backend connected to the local IQM service."""
     from iqm.qdmi.qiskit import IQMBackend  # ruff: ignore[import-outside-top-level]
 
-    return IQMBackend(base_url=offline_service)
+    return IQMBackend.from_device_id("iqm.default", session_parameters={"base_url": offline_service})

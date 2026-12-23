@@ -876,6 +876,30 @@ TEST_F(DeviceIntegrationMockTest, BusyDeviceWhileJobsAreQueued) {
   EXPECT_EQ(status, QDMI_DEVICE_STATUS_BUSY);
 }
 
+TEST_F(DeviceIntegrationMockTest, ResonanceHealthAndOperationalStatus) {
+  queue_successful_initialization();
+  ASSERT_EQ(IQM_QDMI_device_session_init(session), QDMI_SUCCESS);
+  const auto check = [this](const char *body, QDMI_Device_Status expected) {
+    http_stub.queue_get(200, body);
+    if (expected == QDMI_DEVICE_STATUS_IDLE) {
+      http_stub.queue_get(200, R"({"queue_length":0,"available":[]})");
+    }
+    QDMI_Device_Status status = QDMI_DEVICE_STATUS_OFFLINE;
+    ASSERT_EQ(IQM_QDMI_device_session_query_device_property(
+                  session, QDMI_DEVICE_PROPERTY_STATUS, sizeof(status), &status,
+                  nullptr),
+              QDMI_SUCCESS);
+    EXPECT_EQ(status, expected);
+  };
+  check(R"({"operational_status":"maintenance"})",
+        QDMI_DEVICE_STATUS_MAINTENANCE);
+  check(R"({"operational_status":"online"})", QDMI_DEVICE_STATUS_BUSY);
+  check(R"({"operational_status":"online","health":{"healthy":false}})",
+        QDMI_DEVICE_STATUS_MAINTENANCE);
+  check(R"({"operational_status":"online","health":{"healthy":true}})",
+        QDMI_DEVICE_STATUS_IDLE);
+}
+
 TEST_F(DeviceIntegrationMockTest, StatusFollowsTheQueueRatherThanSubmissions) {
   queue_successful_initialization();
   ASSERT_EQ(IQM_QDMI_device_session_init(session), QDMI_SUCCESS);
@@ -1278,9 +1302,51 @@ TEST_F(DeviceJobMockTest, TimelineUsesLatestServerSnapshotWithoutPolling) {
   EXPECT_EQ(http_stub.get_urls().size(), requests + 2);
 }
 
+TEST_F(DeviceJobMockTest, CircuitCompilationMetadataDoesNotPoll) {
+  constexpr auto property = IQM_QDMI_DEVICE_JOB_PROPERTY_CALIBRATION_SET_ID;
+  constexpr auto errors = IQM_QDMI_DEVICE_JOB_PROPERTY_ERROR_MESSAGES;
+  EXPECT_EQ(
+      IQM_QDMI_device_job_query_property(job, errors, 0, nullptr, nullptr),
+      QDMI_ERROR_NOTSUPPORTED);
+  http_stub.queue_post(200, R"({"id":"job-123"})");
+  ASSERT_EQ(Set_program(job, PRX_CZ_MEASURE_QB1), QDMI_SUCCESS);
+  ASSERT_EQ(IQM_QDMI_device_job_submit(job), QDMI_SUCCESS);
+  std::array<char, 37> id{};
+  EXPECT_EQ(IQM_QDMI_device_job_query_property(job, property, id.size(),
+                                               id.data(), nullptr),
+            QDMI_SUCCESS);
+  EXPECT_STREQ(id.data(), "f0fb4be5-e913-4a04-8c94-18d1bd842def");
+  http_stub.queue_get(200, R"({"status":"compiled","compilation":{
+    "calibration_set_id":"acefa3ca-57bd-4caa-a33e-9672d6e5eb63"}})");
+  QDMI_Job_Status status{};
+  ASSERT_EQ(IQM_QDMI_device_job_check(job, &status), QDMI_SUCCESS);
+  http_stub.queue_get(200, R"({"status":"failed","compilation":null,
+    "errors":[{"message":"first"},{"message":"second\nline"},{}]})");
+  ASSERT_EQ(IQM_QDMI_device_job_check(job, &status), QDMI_SUCCESS);
+  EXPECT_EQ(status, QDMI_JOB_STATUS_FAILED);
+  const auto requests = http_stub.get_urls().size();
+  EXPECT_EQ(IQM_QDMI_device_job_query_property(job, property, id.size(),
+                                               id.data(), nullptr),
+            QDMI_SUCCESS);
+  EXPECT_STREQ(id.data(), "acefa3ca-57bd-4caa-a33e-9672d6e5eb63");
+  size_t size = 0;
+  ASSERT_EQ(IQM_QDMI_device_job_query_property(job, errors, 0, nullptr, &size),
+            QDMI_SUCCESS);
+  std::string buffer(size, 'x');
+  EXPECT_EQ(IQM_QDMI_device_job_query_property(job, errors, size - 1,
+                                               buffer.data(), nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+  ASSERT_EQ(IQM_QDMI_device_job_query_property(job, errors, size, buffer.data(),
+                                               nullptr),
+            QDMI_SUCCESS);
+  EXPECT_EQ(nlohmann::json::parse(buffer.c_str()),
+            nlohmann::json::array({"first", "second\nline"}));
+  EXPECT_EQ(http_stub.get_urls().size(), requests);
+}
+
 TEST_F(DeviceJobMockTest, RetrieveExistingJobById) {
   const std::string job_status_response =
-      R"({"id": "job-123", "status": "ready", "type": "circuit", "timeline":[]})";
+      R"({"id": "job-123", "status": "ready", "type": "circuit", "timeline":[], "compilation":{"calibration_set_id":"acefa3ca-57bd-4caa-a33e-9672d6e5eb63"}, "errors":[]})";
   http_stub.queue_get(200, job_status_response);
 
   IQM_QDMI_Device_Job retrieved_job = nullptr;
@@ -1303,17 +1369,25 @@ TEST_F(DeviceJobMockTest, RetrieveExistingJobById) {
             QDMI_SUCCESS);
   EXPECT_STREQ(id.c_str(), "job-123");
 
-  EXPECT_EQ(IQM_QDMI_device_job_query_property(retrieved_job,
-                                               QDMI_DEVICE_JOB_PROPERTY_CUSTOM1,
-                                               0, nullptr, &id_size),
-            QDMI_ERROR_NOTSUPPORTED);
-
   size_t timeline_size = 0;
   EXPECT_EQ(IQM_QDMI_device_job_query_property(
                 retrieved_job, IQM_QDMI_DEVICE_JOB_PROPERTY_TIMELINE, 0,
                 nullptr, &timeline_size),
             QDMI_SUCCESS);
   EXPECT_EQ(timeline_size, sizeof("[]"));
+
+  std::array<char, 37> compilation_id{};
+  EXPECT_EQ(IQM_QDMI_device_job_query_property(
+                retrieved_job, IQM_QDMI_DEVICE_JOB_PROPERTY_CALIBRATION_SET_ID,
+                compilation_id.size(), compilation_id.data(), nullptr),
+            QDMI_SUCCESS);
+  EXPECT_STREQ(compilation_id.data(), "acefa3ca-57bd-4caa-a33e-9672d6e5eb63");
+  size_t errors_size = 0;
+  EXPECT_EQ(IQM_QDMI_device_job_query_property(
+                retrieved_job, IQM_QDMI_DEVICE_JOB_PROPERTY_ERROR_MESSAGES, 0,
+                nullptr, &errors_size),
+            QDMI_SUCCESS);
+  EXPECT_EQ(errors_size, sizeof("[]"));
 
   QDMI_Program_Format program_format = QDMI_PROGRAM_FORMAT_IQMJSON;
   EXPECT_EQ(IQM_QDMI_device_job_query_property(
@@ -1345,6 +1419,11 @@ TEST_F(DeviceJobMockTest, RetrievedQueuedJobReportsFreshQueuePosition) {
                 session, "job-123", &retrieved_job),
             QDMI_SUCCESS);
 
+  size_t size = 0;
+  EXPECT_EQ(IQM_QDMI_device_job_query_property(
+                retrieved_job, IQM_QDMI_DEVICE_JOB_PROPERTY_CALIBRATION_SET_ID,
+                0, nullptr, &size),
+            QDMI_ERROR_NOTSUPPORTED);
   http_stub.queue_get(
       200,
       R"({"id":"job-123","status":"waiting","type":"circuit","queue_position":4})");
@@ -2029,6 +2108,75 @@ TEST_F(DeviceJobMockTest, ExplicitlySelectOnDemandQueue) {
   EXPECT_TRUE(http_stub.post_urls().front().ends_with("/default/circuit"));
   EXPECT_FALSE(nlohmann::json::parse(http_stub.post_bodies().front())
                    .contains("use_timeslot"));
+}
+
+TEST_F(DeviceJobMockTest, CircuitFeedbackPreservesMeasurementReferences) {
+  // A feedback key is scoped to one measurement. Multiple conditional
+  // gates can consume the measurement, including bits from different qubits.
+  constexpr auto program = std::to_array(R"({"name":"feedback","instructions":[
+    {"name":"measure","locus":["QB1","QB2"],"args":{"key":"before","feedback_key":"before"}},
+    {"name":"cc_prx","locus":["QB1"],"args":{"angle":3.141592653589793,"phase":0.0,"feedback_key":"before","feedback_qubit":"QB1"}},
+    {"name":"cc_prx","locus":["QB2"],"args":{"angle":3.141592653589793,"phase":0.0,"feedback_key":"before","feedback_qubit":"QB1"}},
+    {"name":"cc_prx","locus":["QB1"],"args":{"angle":3.141592653589793,"phase":0.0,"feedback_key":"before","feedback_qubit":"QB2"}},
+    {"name":"measure","locus":["QB1"],"args":{"key":"after"}}
+  ]})");
+  const std::array<const void *, 2> programs = {program.data(), program.data()};
+  const std::array sizes = {program.size(), program.size()};
+  // The same feedback key can appear in separate circuits in one batch.
+  ASSERT_EQ(IQM_QDMI_device_job_set_programs(job, QDMI_PROGRAM_FORMAT_IQMJSON,
+                                             programs.size(), sizes.data(),
+                                             programs.data()),
+            QDMI_SUCCESS);
+  http_stub.queue_post(200, R"({"id":"feedback"})");
+  ASSERT_EQ(IQM_QDMI_device_job_submit(job), QDMI_SUCCESS);
+  ASSERT_EQ(http_stub.post_bodies().size(), 1U);
+  const auto submitted = nlohmann::json::parse(http_stub.post_bodies().front());
+  EXPECT_EQ(submitted.at("circuits").at(0),
+            nlohmann::json::parse(program.data()));
+  EXPECT_EQ(submitted.at("circuits").at(1),
+            nlohmann::json::parse(program.data()));
+}
+
+TEST_F(DeviceJobMockTest, RejectsInvalidCircuitFeedbackBeforeSubmitting) {
+  const auto measurement = nlohmann::json::parse(
+      R"({"name":"measure","locus":["QB1"],"args":{"key":"readout","feedback_key":"signal"}})");
+  const auto control = nlohmann::json::parse(
+      R"({"name":"cc_prx","locus":["QB2"],"args":{"angle":1.0,"phase":0.0,"feedback_key":"signal","feedback_qubit":"QB1"}})");
+  auto wrong_key = control;
+  wrong_key["args"]["feedback_key"] = "missing";
+  auto wrong_qubit = control;
+  wrong_qubit["args"]["feedback_qubit"] = "QB2";
+  auto missing_qubit = control;
+  missing_qubit["args"].erase("feedback_qubit");
+  auto wrong_type = control;
+  wrong_type["args"]["feedback_key"] = 1;
+  auto duplicate_readout = measurement;
+  duplicate_readout["args"]["feedback_key"] = "another_signal";
+  auto duplicate = measurement;
+  duplicate["args"]["key"] = "another_readout";
+  for (const auto &instructions : {
+           nlohmann::json::array({control, measurement}),
+           nlohmann::json::array({measurement, wrong_key}),
+           nlohmann::json::array({measurement, wrong_qubit}),
+           nlohmann::json::array({measurement, missing_qubit}),
+           nlohmann::json::array({measurement, wrong_type}),
+           nlohmann::json::array({measurement, duplicate, control}),
+           nlohmann::json::array({measurement, duplicate_readout, control}),
+       }) {
+    const nlohmann::json circuit{
+        {"name", "invalid-feedback"},
+        {"instructions", instructions},
+    };
+    const auto program = circuit.dump();
+    ASSERT_EQ(Set_program(job, program.size() + 1, program.c_str()),
+              QDMI_SUCCESS);
+    EXPECT_EQ(IQM_QDMI_device_job_submit(job), QDMI_ERROR_INVALIDARGUMENT);
+    EXPECT_TRUE(http_stub.post_bodies().empty());
+  }
+  // An invalid circuit leaves the job writable.
+  ASSERT_EQ(Set_program(job, PRX_CZ_MEASURE_QB1), QDMI_SUCCESS);
+  http_stub.queue_post(200, R"({"id":"valid"})");
+  EXPECT_EQ(IQM_QDMI_device_job_submit(job), QDMI_SUCCESS);
 }
 
 TEST_F(DeviceJobMockTest, PreservesPrxArgumentTypes) {
@@ -3080,6 +3228,197 @@ IQM_QDMI_Operation Query_operation(IQM_QDMI_Device_Session session,
     }
   }
   return nullptr;
+}
+
+TEST_F(DeviceIntegrationMockTest, DelayWithoutCalibrationUsesOnlyQubitSites) {
+  auto static_arch =
+      nlohmann::json::parse(get_static_quantum_architectures_response);
+  static_arch[0]["computational_resonators"] = {"CR1"};
+  auto dynamic_arch =
+      nlohmann::json::parse(get_dynamic_quantum_architectures_response);
+  dynamic_arch["computational_resonators"] = {"CR1"};
+  // Delay is also available on a qubit without a calibrated PRX or measure.
+  dynamic_arch["gates"].erase("prx");
+  dynamic_arch["gates"].erase("measure");
+  http_stub.queue_get(200, list_quantum_computers_response);
+  http_stub.queue_get(200, static_arch.dump());
+  http_stub.queue_get(200, dynamic_arch.dump());
+  http_stub.queue_get(200, R"({"observations":[]})");
+  http_stub.queue_get(200, cocos_health_response);
+  ASSERT_EQ(IQM_QDMI_device_session_init(session), QDMI_SUCCESS);
+
+  // Timing still needs channel properties. No probe lines are needed.
+  http_stub.queue_get(404, "{}");
+  const auto requests = http_stub.get_urls().size();
+  size_t size = 0;
+  EXPECT_EQ(IQM_QDMI_device_session_query_device_property(
+                session, IQM_QDMI_DEVICE_PROPERTY_PAYLOAD_CAPABILITIES, 0,
+                nullptr, &size),
+            QDMI_SUCCESS);
+  EXPECT_EQ(http_stub.get_urls().size(), requests + 1U);
+  const QDMIClient client{session};
+  const auto sites = client.get_sites();
+  ASSERT_EQ(sites.size(), 3U);
+  auto *const delay = client.get_operation_map().at("delay");
+  EXPECT_EQ(client.get_operation_operands_num(delay), 1U);
+  EXPECT_EQ(client.get_operation_sites(delay),
+            (std::vector{sites[0], sites[1]}));
+  const double seconds = 40e-9;
+  for (const auto property :
+       {QDMI_OPERATION_PROPERTY_DURATION, QDMI_OPERATION_PROPERTY_FIDELITY}) {
+    EXPECT_EQ(IQM_QDMI_device_session_query_operation_property(
+                  session, delay, 1, sites.data(), 1, &seconds, property, 0,
+                  nullptr, nullptr),
+              QDMI_ERROR_NOTSUPPORTED);
+  }
+  EXPECT_EQ(IQM_QDMI_device_session_query_operation_property(
+                session, delay, 1, sites.data() + 2, 1, &seconds,
+                QDMI_OPERATION_PROPERTY_DURATION, 0, nullptr, nullptr),
+            QDMI_ERROR_INVALIDARGUMENT);
+}
+
+TEST_F(DeviceIntegrationMockTest, ExplicitDelayPlacementsArePreserved) {
+  auto dynamic_arch =
+      nlohmann::json::parse(get_dynamic_quantum_architectures_response);
+  dynamic_arch["gates"]["delay"] = {
+      {"default_implementation", "wait"},
+      {"implementations", {{"wait", {{"loci", {{"QB2"}}}}}}},
+  };
+  http_stub.queue_get(200, list_quantum_computers_response);
+  http_stub.queue_get(200, get_static_quantum_architectures_response);
+  http_stub.queue_get(200, dynamic_arch.dump());
+  http_stub.queue_get(200, get_calibration_set_quality_metrics_response);
+  http_stub.queue_get(200, cocos_health_response);
+  ASSERT_EQ(IQM_QDMI_device_session_init(session), QDMI_SUCCESS);
+
+  const QDMIClient client{session};
+  auto *const delay = client.get_operation_map().at("delay");
+  EXPECT_EQ(client.get_operation_sites(delay),
+            std::vector{client.get_sites().at(1)});
+}
+
+TEST_F(DeviceIntegrationMockTest, ConditionalResetUsesCalibratedQubits) {
+  queue_successful_initialization();
+  ASSERT_EQ(IQM_QDMI_device_session_init(session), QDMI_SUCCESS);
+  const QDMIClient client{session};
+  const auto operations = client.get_operation_map();
+  EXPECT_FALSE(operations.contains("cc_prx"));
+  EXPECT_FALSE(operations.contains("reset_wait"));
+  EXPECT_FALSE(operations.contains("measure_fidelity"));
+  auto *const reset = operations.at("reset");
+  EXPECT_EQ(client.get_operation_operands_num(reset), 1U);
+  const auto sites = client.get_sites();
+  EXPECT_EQ(client.get_operation_sites(reset), sites);
+  for (const auto property :
+       {QDMI_OPERATION_PROPERTY_DURATION, QDMI_OPERATION_PROPERTY_FIDELITY}) {
+    EXPECT_EQ(IQM_QDMI_device_session_query_operation_property(
+                  session, reset, 1, sites.data(), 0, nullptr, property, 0,
+                  nullptr, nullptr),
+              QDMI_ERROR_NOTSUPPORTED);
+  }
+}
+
+TEST_F(DeviceIntegrationMockTest, MissingWiringLeavesFeedbackUnknown) {
+  queue_successful_initialization();
+  ASSERT_EQ(IQM_QDMI_device_session_init(session), QDMI_SUCCESS);
+  http_stub.queue_get(404, "{}");
+  const auto requests = http_stub.get_urls().size();
+  for (int i = 0; i < 2; ++i) {
+    size_t size = 0;
+    EXPECT_EQ(IQM_QDMI_device_session_query_device_property(
+                  session, IQM_QDMI_DEVICE_PROPERTY_PAYLOAD_CAPABILITIES, 0,
+                  nullptr, &size),
+              QDMI_ERROR_NOTSUPPORTED);
+  }
+  EXPECT_EQ(http_stub.get_urls().size(), requests + 1U);
+  EXPECT_TRUE(http_stub.get_urls().back().ends_with(
+      "/default/artifacts/channel-properties"));
+  EXPECT_NE(Query_operation(session, "reset"), nullptr);
+}
+
+TEST_F(DeviceIntegrationMockTest, SamplingRateSurvivesAmbiguousChipDesign) {
+  queue_successful_initialization();
+  ASSERT_EQ(IQM_QDMI_device_session_init(session), QDMI_SUCCESS);
+  http_stub.queue_get(200, R"({
+    "QB1__drive.awg":{"sampling_rate":2e9,"fast_feedback_sources":["PL-1__readout"]},
+    "QB2__drive.awg":{"sampling_rate":2e9,"fast_feedback_sources":[]}})");
+  http_stub.queue_get(200, R"([
+    {"content":{"components":{"probe_line":[{"name":"PL-1","connections":["QB1"]}]}}},
+    {"content":{"components":{"probe_line":[{"name":"PL-1","connections":["QB2"]}]}}}
+  ])");
+  std::array<char, 256> metadata{};
+  ASSERT_EQ(IQM_QDMI_device_session_query_device_property(
+                session, IQM_QDMI_DEVICE_PROPERTY_PAYLOAD_CAPABILITIES,
+                metadata.size(), metadata.data(), nullptr),
+            QDMI_SUCCESS);
+  const auto payload = nlohmann::json::parse(metadata.data());
+  EXPECT_EQ(payload.at("dt"), 5e-10);
+  EXPECT_FALSE(payload.contains("feedback_routes"));
+  EXPECT_TRUE(payload.at("capabilities").empty());
+}
+
+TEST_F(DeviceIntegrationMockTest, RelaxationAloneDoesNotProvideReset) {
+  auto arch = nlohmann::json::parse(get_dynamic_quantum_architectures_response);
+  arch["gates"].erase("cc_prx");
+  http_stub.queue_get(200, list_quantum_computers_response);
+  http_stub.queue_get(200, get_static_quantum_architectures_response);
+  http_stub.queue_get(200, arch.dump());
+  http_stub.queue_get(200, get_calibration_set_quality_metrics_response);
+  http_stub.queue_get(200, cocos_health_response);
+  ASSERT_EQ(IQM_QDMI_device_session_init(session), QDMI_SUCCESS);
+  EXPECT_EQ(Query_operation(session, "reset"), nullptr);
+  http_stub.queue_get(200, R"({
+    "QB1__drive.awg":{"sampling_rate":2e9},
+    "QB2__drive.awg":{"sampling_rate":2e9},
+    "pqsc":{"sampling_rate":1e7}})");
+  std::array<char, 256> metadata{};
+  ASSERT_EQ(IQM_QDMI_device_session_query_device_property(
+                session, IQM_QDMI_DEVICE_PROPERTY_PAYLOAD_CAPABILITIES,
+                metadata.size(), metadata.data(), nullptr),
+            QDMI_SUCCESS);
+  const auto payload = nlohmann::json::parse(metadata.data());
+  EXPECT_EQ(payload.at("dt"), 5e-10);
+  EXPECT_EQ(payload.at("feedback_routes"), nlohmann::json::array());
+  EXPECT_EQ(payload.at("capabilities"), nlohmann::json::array());
+}
+
+TEST_F(DeviceIntegrationMockTest, ExplicitResetPlacementsTakePrecedence) {
+  auto arch = nlohmann::json::parse(get_dynamic_quantum_architectures_response);
+  arch["gates"]["reset"] = {
+      {"default_implementation", "conditional"},
+      {"implementations", {{"conditional", {{"loci", {{"QB2"}}}}}}},
+  };
+  http_stub.queue_get(200, list_quantum_computers_response);
+  http_stub.queue_get(200, get_static_quantum_architectures_response);
+  http_stub.queue_get(200, arch.dump());
+  http_stub.queue_get(200, get_calibration_set_quality_metrics_response);
+  http_stub.queue_get(200, cocos_health_response);
+  ASSERT_EQ(IQM_QDMI_device_session_init(session), QDMI_SUCCESS);
+  const QDMIClient client{session};
+  auto *const reset = client.get_operation_map().at("reset");
+  EXPECT_EQ(client.get_operation_sites(reset),
+            std::vector{client.get_sites().at(1)});
+
+  // Explicit reset leaves both conditional drive destinations available.
+  http_stub.queue_get(200, R"({
+    "QB1__drive.awg":{"sampling_rate":2e9,"fast_feedback_sources":["PL-1__readout","PL-1__readout"]},
+    "QB2__drive.awg":{"sampling_rate":1e9,"fast_feedback_sources":["PL-1__readout"]}})");
+  http_stub.queue_get(200, R"([{"content":{"components":{"probe_line":[
+    {"name":"PL-1","connections":["QB1","QB2"]}]}}}])");
+  const auto prop = IQM_QDMI_DEVICE_PROPERTY_PAYLOAD_CAPABILITIES;
+  size_t size = 0;
+  ASSERT_EQ(IQM_QDMI_device_session_query_device_property(session, prop, 0,
+                                                          nullptr, &size),
+            QDMI_SUCCESS);
+  std::vector<char> metadata(size);
+  ASSERT_EQ(IQM_QDMI_device_session_query_device_property(
+                session, prop, size, metadata.data(), nullptr),
+            QDMI_SUCCESS);
+  const auto payload = nlohmann::json::parse(metadata.data());
+  EXPECT_FALSE(payload.contains("dt"));
+  EXPECT_EQ(payload.at("feedback_routes").size(), 4U);
+  EXPECT_TRUE(http_stub.get_urls().back().ends_with(
+      "/default/artifacts/chip-design-records"));
 }
 
 TEST_F(DeviceIntegrationMockTest, PropertyQueriesRequireTheOwningSession) {
